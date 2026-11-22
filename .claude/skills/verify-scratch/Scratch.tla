@@ -266,7 +266,7 @@ DelFiles ==
     /\ UNCHANGED <<mapped, created, entryVars, fillerVars, clientVars, dent, dseen>>
 
 -----------------------------------------------------------------------------
-\* The filler thread of entry g: fill() (:426-481) and fetch() (:501-616).
+\* The filler thread of entry g: fill() (:426-481) and fetch() (:501-620).
 
 \* fill() picks a target (:429-432) and fetch() creates the call (:503-508). A call made after the
 \* entry is gone is not cancelled; HeaderArrives covers that by ignoring the cancel.
@@ -355,7 +355,7 @@ SkipChunk(g) ==
     /\ IF fpos[g] + 1 \in Chunks
        THEN /\ fpos' = [fpos EXCEPT ![g] = fpos[g] + 1] /\ ev' = {}
             /\ UNCHANGED fpc
-       ELSE /\ fpc' = [fpc EXCEPT ![g] = "pick"] /\ ev' = ReturnEv(g)        \* :546, :615
+       ELSE /\ fpc' = [fpc EXCEPT ![g] = "pick"] /\ ev' = ReturnEv(g)        \* :546, :619
             /\ UNCHANGED fpos
     /\ UNCHANGED <<disk, mapped, created, entryVars, fstart, fcancel, fquiet, clientVars, deleterVars>>
 
@@ -402,21 +402,21 @@ WriteChunk(g) ==
     /\ ev' = IF Target(g) = writing[g] THEN {} ELSE ReturnEv(g)
     /\ UNCHANGED <<disk, mapped, created, gone, present, lenKnown, writing, demand, fatal, fpos, fstart, fcancel, fquiet, clientVars, deleterVars>>
 
-\* Under the entry lock: a gone entry leaves the part (:603); else the part becomes the chunk (:604-610).
+\* Under the entry lock: a gone entry leaves the part (:603); else the part becomes the chunk (:604-614).
 Commit(g) ==
     /\ fpc[g] = "commit"
     /\ LET i == writing[g] IN
        IF gone[g] /\ ~PreFixNoGoneCheck                                     \* :603
        THEN /\ fpc' = [fpc EXCEPT ![g] = "finally"] /\ ev' = {}
             /\ UNCHANGED <<chunkFile, partFile, present, writing, written, fatal, fpos>>
-       ELSE IF partFile[i] = None                                           \* :604 rename fails
+       ELSE IF partFile[i] = None                                           \* :604-608 rename fails
        THEN /\ fatal' = [fatal EXCEPT ![g] = TRUE]
             /\ fpc' = [fpc EXCEPT ![g] = "finally"] /\ ev' = {}
             /\ UNCHANGED <<chunkFile, partFile, present, writing, written, fpos>>
        ELSE /\ chunkFile' = [chunkFile EXCEPT ![i] = partFile[i]]
             /\ partFile' = [partFile EXCEPT ![i] = None]
             /\ ev' = IF NewerThan(partFile[i], g) \/ NewerThan(chunkFile[i], g) THEN {"move"} ELSE {}
-            /\ present' = [present EXCEPT ![g] = @ \cup {i}]               \* :605
+            /\ present' = [present EXCEPT ![g] = @ \cup {i}]               \* :609
             /\ writing' = [writing EXCEPT ![g] = None]
             /\ written' = [written EXCEPT ![g] = FALSE]
             /\ IF i + 1 \in Chunks
