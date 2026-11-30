@@ -8,7 +8,7 @@ description: "Model-checks finimal's on-disk scratch (Scratch.kt, ScratchServer.
 The scratch keeps server files on disk in chunks that streaming, buffering and downloads share (the class comment in `Scratch.kt`). Entries for one key come and go. `delete` shuts an entry down and removes its folder, and the next `entry(key)` creates a new entry on the same folder while the old entry's filler thread can still run. This skill checks these promises under every order of steps, with the TLC model checker:
 
 - **Older entries keep out.** Once a newer entry exists for a key, no step done for an older entry truncates, replaces, renames or deletes a file that the newer entry created or took over. An older entry's step is its filler's, or a `delete` that read the map before the newer entry existed. Harm when broken: a part or chunk that the player or a download relies on is emptied, deleted or moved half-written, so a read fails or the cache keeps a corrupt chunk.
-- **Delete spares open bytes.** `delete(key)` removes no chunk or part while a reader, buffer or download has the key open (`Scratch.kt:52`). Harm: the reader finds a chunk marked present that is gone.
+- **Delete spares open bytes.** `delete(key)` removes no chunk or part while a reader, buffer or download has the key open (`Scratch.kt:51`). Harm: the reader finds a chunk marked present that is gone.
 - **Everything ends.** Every read call returns data, end of file or an exception, and `fill()` never sends the same request again because the last answer stored nothing. Harm: a thread spins at full CPU forever, or the app requests the same range from the server in a loop.
 
 The model is `Scratch.tla` in this folder. It is a hand-written mirror of the Kotlin code, so it is only as true as its last confirmation against the code (see Coverage). Tests cannot reach these cases: each needs one thread to pause at an exact statement while other threads delete the key or open it again.
@@ -51,17 +51,17 @@ Each line of output is one TLC run, from the table at the top of `run.sh`:
 | `open-unlocked` | `OldFillerNeverTruncates`, `PreFixOpenUnlocked` | evict | fails (replay) |
 | `length-no-gone` | `OlderEntryKeepsOut`, `PreFixLengthNoGone` | evict | fails (replay) |
 
-"evict" sets `DeleteFindsEntry`: `delete` runs only while the key has an entry in the map, as in `evict()`, which calls `entry(key)` for every key before it deletes (`Media.kt:693-704`, `DesktopMedia.kt:93-101`). "all" adds `clearBuffer()` and `removeDownloadBytes()`, which can call `delete` for a key with no entry.
+"evict" sets `DeleteFindsEntry`: `delete` runs only while the key has an entry in the map, as in `evict()`, which calls `entry(key)` for every key before it deletes (`Media.kt:693-704`, `DesktopMedia.kt:91-98`). "all" adds `clearBuffer()` and `removeDownloadBytes()`, which can call `delete` for a key with no entry.
 
 The replay runs each put back a race that a commit fixed, with `PreFix*` constants. They must keep failing with their recorded counterexample. If one passes, the model can no longer see that race: treat it as a modeling error and fix the model. Never set a `PreFix*` constant in `Scratch.cfg`.
 
 - `5beae1e-delete-race` and `5beae1e-busy-loop`: `delete` ran `deleteRecursively` after leaving the lock (`PreFixDeleteUnlocked`), so an `entry(key)` in between created an entry that counted the chunks being deleted as present. With the retry that had no deadline (`PreFixNoDeadline`), its reader spun forever.
-- `5beae1e-old-filler`: a shut-down filler renamed or deleted a part without checking `gone` (`PreFixNoGoneCheck`, `Scratch.kt:474`, `:603`), so it hit the part of the newer entry for the same key.
-- `5beae1e-retry-deadline`: the retry after `NoSuchFileException` or `AccessDeniedException` did not check its deadline (`PreFixNoDeadline`, `:330`). A chunk vanishing under a reader made the reader spin forever. The model's only way to make one vanish is the race `delete-recheck` replays, so this run needs `PreFixDeleteNoRecheck` too.
-- `5beae1e-range-loop`: for a server that ignores Range, `fetch` returned at the first unwanted chunk instead of skipping to the target (`PreFixNoSkip`, `:564`), so `fill` sent the same request again at once, over and over.
-- `delete-recheck`: `delete` did not check that `entries[key]` was still the entry it read (`PreFixDeleteNoRecheck`, `:59`). `clearBuffer()` or `removeDownloadBytes()` called `delete(key)` for a key with no entry, so `delete` skipped `release`. Between its two `synchronized` blocks, the player's request called `entry(key)`, which created an entry that found chunk 0 in the folder and marked it present, and then `demand()`. Then `delete` removed that entry from the map and deleted the folder, and the entry was never shut down. Its reader found chunk 0 marked present, the open threw `NoSuchFileException`, and `readInternal` retried without waiting until its deadline, 20 s for the server (`ScratchServer.kt:18`). The filler never fetched chunk 0 again, and the next `entry(key)` made a second live entry on the same folder, whose filler could rename or delete the first entry's parts.
-- `open-unlocked`: the filler opened `FileOutputStream(partFile(i))` after leaving the lock in which it chose chunk i, with no `gone` check (`PreFixOpenUnlocked`, `:558`). Filler 1 chose chunk 0 and stalled. The request closed its demand, `delete` shut entry 1 down and deleted the folder, and a new request created entry 2, whose filler created the folder again and opened part 0. Filler 1 then opened part 0 and truncated entry 2's bytes.
-- `length-no-gone`: the length block did not check `gone` (`PreFixLengthNoGone`, `:528`). Filler 1's response headers arrived just before `delete` shut entry 1 down. Entry 2 was created and its filler wrote the length file, and then filler 1 created the folder again and replaced the length file. The value was the same, but two `writeAtomically` calls on `length.tmp` at once could fail one of them, and with no entry 2 it left a folder with only a length file.
+- `5beae1e-old-filler`: a shut-down filler renamed or deleted a part without checking `gone` (`PreFixNoGoneCheck`, `Scratch.kt:457`, `:582`), so it hit the part of the newer entry for the same key.
+- `5beae1e-retry-deadline`: the retry after `NoSuchFileException` or `AccessDeniedException` did not check its deadline (`PreFixNoDeadline`, `:318`). A chunk vanishing under a reader made the reader spin forever. The model's only way to make one vanish is the race `delete-recheck` replays, so this run needs `PreFixDeleteNoRecheck` too.
+- `5beae1e-range-loop`: for a server that ignores Range, `fetch` returned at the first unwanted chunk instead of skipping to the target (`PreFixNoSkip`, `:545`), so `fill` sent the same request again at once, over and over.
+- `delete-recheck`: `delete` did not check that `entries[key]` was still the entry it read (`PreFixDeleteNoRecheck`, `:57`). `clearBuffer()` or `removeDownloadBytes()` called `delete(key)` for a key with no entry, so `delete` skipped `release`. Between its two `synchronized` blocks, the player's request called `entry(key)`, which created an entry that found chunk 0 in the folder and marked it present, and then `demand()`. Then `delete` removed that entry from the map and deleted the folder, and the entry was never shut down. Its reader found chunk 0 marked present, the open threw `NoSuchFileException`, and `readInternal` retried without waiting until its deadline, 20 s for the server (`ScratchServer.kt:18`). The filler never fetched chunk 0 again, and the next `entry(key)` made a second live entry on the same folder, whose filler could rename or delete the first entry's parts.
+- `open-unlocked`: the filler opened `FileOutputStream(partFile(i))` after leaving the lock in which it chose chunk i, with no `gone` check (`PreFixOpenUnlocked`, `:539`). Filler 1 chose chunk 0 and stalled. The request closed its demand, `delete` shut entry 1 down and deleted the folder, and a new request created entry 2, whose filler created the folder again and opened part 0. Filler 1 then opened part 0 and truncated entry 2's bytes.
+- `length-no-gone`: the length block did not check `gone` (`PreFixLengthNoGone`, `:509`). Filler 1's response headers arrived just before `delete` shut entry 1 down. Entry 2 was created and its filler wrote the length file, and then filler 1 created the folder again and replaced the length file. The value was the same, but two `writeAtomically` calls on `length.tmp` at once could fail one of them, and with no entry 2 it left a folder with only a length file.
 
 Read every counterexample with the pstack **statechart** skill (`/pstack:statechart`). It tells each invariant violation as its shortest path in plain words, and with a fixed model it shows which violations a change fixes. For `ReadsReturn`, a property, it points to TLC's loop; `run.sh` writes the loop's way back as `Action->N`, which returns to state N. TLC's raw trace names each step's action; the Coverage table maps the names to code.
 
@@ -79,24 +79,24 @@ Read every counterexample with the pstack **statechart** skill (`/pstack:statech
 
 | Model | Code (`core/src/main/kotlin/finimal/core/`) |
 | --- | --- |
-| `Lookup` | `Scratch.entry` (`Scratch.kt:43-47`), `Entry` init (`:96-100`, `:143-152`); `ScratchServer.kt:82-86` |
-| `Demand` | `Entry.demand` (`:202-215`), `wake` (`:224-229`); `ScratchServer.kt:90-94` |
-| `ReadFind`, `ReadFail`, `ReadOpen`, `ReadRetry`, `Tick` | `readInternal` (`:286-337`), with `awaitLength` (`:340-352`) folded in; `ScratchServer.kt:96-126` |
-| `ReadNext`, `Close` | `ScratchServer.kt:95`, `:129`; `Demand.moveTo` (`:84-88`), `drop` (`:217-221`) |
-| `DelLookup`, `DelRefused`, `DelRelease`, `DelRemove`, `DelFiles` | `Scratch.delete` (`:53-64`), `release` (`:232-237`), `shutDown` (`:239-246`) |
-| `Target`, `Pick`, `FillerExit` | `computeTarget` (`:403-424`), `fill` (`:429-440`), the call in `fetch` (`:503-508`) |
-| `HeaderArrives`, `CallFails` | `fetch` (`:510-542`), `fill`'s catch (`:465-467`) |
-| `StartChunk`, `SkipChunk`, `SkipFails`, `StopFetch` | `fetch` (`:546-577`), `fill`'s `StorageError` catch (`:443-455`); `OpenPart` only with `PreFixOpenUnlocked` |
-| `WriteChunk`, `BodyFails`, `Commit` | `fetch` (`:578-615`) |
-| `Finally` | `fill`'s finally (`:469-479`) |
+| `Lookup` | `Scratch.entry` (`Scratch.kt:43-47`), `Entry` init (`:93-97`, `:136-145`); `ScratchServer.kt:82-86` |
+| `Demand` | `Entry.demand` (`:194-207`), `wake` (`:215-220`); `ScratchServer.kt:90-94` |
+| `ReadFind`, `ReadFail`, `ReadOpen`, `ReadRetry`, `Tick` | `readInternal` (`:276-325`), with `awaitLength` (`:328-340`) folded in; `ScratchServer.kt:96-125` |
+| `ReadNext`, `Close` | `ScratchServer.kt:95`, `:128`; `Demand.moveTo` (`:82-86`), `drop` (`:209-213`) |
+| `DelLookup`, `DelRefused`, `DelRelease`, `DelRemove`, `DelFiles` | `Scratch.delete` (`:52-62`), `release` (`:222-227`), `shutDown` (`:229-236`) |
+| `Target`, `Pick`, `FillerExit` | `computeTarget` (`:389-410`), `fill` (`:415-426`), the call in `fetch` (`:484-489`) |
+| `HeaderArrives`, `CallFails` | `fetch` (`:491-523`), `fill`'s catch (`:449-451`) |
+| `StartChunk`, `SkipChunk`, `SkipFails`, `StopFetch` | `fetch` (`:527-558`), `fill`'s `StorageError` catch (`:429-440`); `OpenPart` only with `PreFixOpenUnlocked` |
+| `WriteChunk`, `BodyFails`, `Commit` | `fetch` (`:559-594`) |
+| `Finally` | `fill`'s finally (`:453-462`) |
 
 Callers that decide `DeleteFindsEntry` (not hashed; re-read them when they change): `evict`, `clearBuffer` and `removeDownloadBytes` in `app/src/main/kotlin/com/zakius/finimal/Media.kt`, and `evict` and `clearBuffer` in `desktop/src/main/kotlin/com/zakius/finimal/desktop/DesktopMedia.kt`.
 
 Hashes of the covered files when the model was last confirmed against them (`run.sh --confirm` rewrites this block):
 
 ```sha256
-545796c89f141e756f22fa74cde40661b94e2f26ba412a0b48411b5c739fc675  core/src/main/kotlin/finimal/core/Scratch.kt
-f0734bb3aaac033ffaa9cf20c5028e21648b31ec603b66ba564cc6bb844a0a97  core/src/main/kotlin/finimal/core/ScratchServer.kt
+fad6954675dde7c990a034e098d772b7b7ea1eefb224cfbcdb686016b6c9e3e8  core/src/main/kotlin/finimal/core/Scratch.kt
+c5c014d682e3c0d87d9311f132481f94b43b5e63396dc51bb310fb038ca02fe0  core/src/main/kotlin/finimal/core/ScratchServer.kt
 ```
 
 ## Known findings

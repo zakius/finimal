@@ -8,7 +8,7 @@
 (* the server's clock; 0 is never played), the LastPlayedDate the server   *)
 (* keeps for it (d), and the account it was recorded for (by). Each change *)
 (* reads a new now(), so a newer t is a newer state, and locally d = t.    *)
-(* The server dates a progress or stop report on arrival (Server.kt:385),  *)
+(* The server dates a progress or stop report on arrival (Server.kt:374),  *)
 (* so a report it stores keeps its t but gets a later d. An idle stop      *)
 (* rewrites the pending entry with the same t and d; idle marks that copy. *)
 (***************************************************************************)
@@ -30,14 +30,14 @@ None == [t |-> 0, d |-> 0, by |-> "none", idle |-> FALSE]   \* PendingStore has 
 Local(t, u) == [t |-> t, d |-> t, by |-> u, idle |-> FALSE]
 
 VARIABLES
-    clock,    \* Server.now(): server clock, Server.kt:134
+    clock,    \* Server.now(): server clock, Server.kt:128
     cur,      \* the logged-in account: prefs.userId and the api token
-    pending,  \* pending[u]: account u's PendingStore entry (App.pending, Platform.kt:129)
+    pending,  \* pending[u]: account u's PendingStore entry (App.pending, Platform.kt:116)
     latest,   \* ghost: newest t recorded for account u
     server,   \* server[u]: the server's UserData for account u
     ed,       \* the one startOver or setPlayed between its now() and its record
     rep,      \* the one report (reportProgress / reportStop), with its Owner u once recorded
-    fl        \* the one flush (the flushing Mutex, Server.kt:666), with its Owner u
+    fl        \* the one flush (the flushing Mutex, Server.kt:647), with its Owner u
 
 vars == <<clock, cur, pending, latest, server, ed, rep, fl>>
 
@@ -59,26 +59,26 @@ Init ==
 RepAcct == IF UsesOwner THEN rep.u ELSE cur
 FlAcct == IF UsesOwner THEN fl.u ELSE cur
 
-\* itemLock(id) (Server.kt:138): a report holds it from its check until it is dated again, a flush
+\* itemLock(id) (Server.kt:131): a report holds it from its check until it is dated again, a flush
 \* from its check until its push returns.
 ReportHoldsLock == rep.pc \in {"send", "confirm", "redate"}
 FlushHoldsLock == FlushLock /\ fl.pc = "send"
 
-\* recordOnDisk (Server.kt:462), one App.disk task: owner() and a put into its pending file
-\* (Server.kt:463-466), whichever change it holds.
+\* recordOnDisk (Server.kt:447), one App.disk task: owner() and a put into its pending file
+\* (Server.kt:448-451), whichever change it holds.
 Record(st) ==
     /\ pending' = [pending EXCEPT ![cur] = st]
     /\ latest' = [latest EXCEPT ![cur] = IF st.t > @ THEN st.t ELSE @]
 
-\* PendingStore.confirm and confirmAll (PendingStore.kt:59, :78): remove the entry only if it is still that state.
+\* PendingStore.confirm and confirmAll (PendingStore.kt:58, :77): remove the entry only if it is still that state.
 Confirm(p, u, st) == IF p[u] = st THEN [p EXCEPT ![u] = None] ELSE p
 
-\* shouldPush (PlayState.kt:52): newer LastPlayedDate wins; a server state without a date never wins.
-ShouldPush(local, view) == view.d = 0 \/ local.d >= view.d   \* PlayState.kt:53, :55
+\* shouldPush (PlayState.kt:51): newer LastPlayedDate wins; a server state without a date never wins.
+ShouldPush(local, view) == view.d = 0 \/ local.d >= view.d   \* PlayState.kt:52, :54
 
 -----------------------------------------------------------------------------
-\* startOver (Server.kt:519) and setPlayed (Server.kt:535) read now() inside the App.disk task
-\* that records the change (record, recordAll: Server.kt:482, :495). No report follows.
+\* startOver (Server.kt:504) and setPlayed (Server.kt:519) read now() inside the App.disk task
+\* that records the change (record, recordAll: Server.kt:467, :480). No report follows.
 \* Without StampOnDisk, now() is read on the caller's thread before the hop (EditStamp, then EditRecord).
 EditStamp ==
     /\ Edits
@@ -98,7 +98,7 @@ EditRecord ==
     /\ ed' = EdIdle
     /\ UNCHANGED <<clock, cur, server, rep, fl>>
 
-\* reportProgress (Server.kt:369) and reportStop (Server.kt:424-425) read now() inside the App.disk
+\* reportProgress (Server.kt:358) and reportStop (Server.kt:413-414) read now() inside the App.disk
 \* task that records the report's state, and keep the Owner. Without StampOnDisk, reportProgress read
 \* now() on Dispatchers.IO first (ReportStamp, then ReportRecord).
 ReportStamp ==
@@ -120,17 +120,17 @@ ReportRecord ==
     /\ UNCHANGED <<clock, cur, server, ed, fl>>
 
 \* report() takes itemLock and, unless a newer local change replaced the entry, starts the request
-\* with the Owner's client (Server.kt:389-391). Nothing holds a record back until the server answers.
+\* with the Owner's client (Server.kt:378-380). Nothing holds a record back until the server answers.
 ReportCheck ==
     /\ rep.pc = "wait"
     /\ ~FlushHoldsLock
-    /\ rep' = IF ~ReportRecheck \/ pending[RepAcct] = rep.st   \* Server.kt:390
+    /\ rep' = IF ~ReportRecheck \/ pending[RepAcct] = rep.st   \* Server.kt:379
               THEN [rep EXCEPT !.pc = "send"]
               ELSE RepIdle
     /\ UNCHANGED <<clock, cur, pending, latest, server, ed, fl>>
 
 \* The server stores the reported position dated on arrival, or the request fails and runCatching
-\* swallows it, leaving the entry for a flush (Server.kt:391). A failed request that the server
+\* swallows it, leaving the entry for a flush (Server.kt:380). A failed request that the server
 \* stored anyway is left out.
 ReportSend ==
     /\ rep.pc = "send"
@@ -142,14 +142,14 @@ ReportSend ==
           /\ UNCHANGED <<clock, server>>
     /\ UNCHANGED <<cur, pending, latest, ed, fl>>
 
-\* .onSuccess { confirm(owner, id, state) } (Server.kt:391, :526).
+\* .onSuccess { confirm(owner, id, state) } (Server.kt:380, :510).
 ReportConfirm ==
     /\ rep.pc = "confirm"
     /\ pending' = IF rep.ok THEN Confirm(pending, RepAcct, rep.st) ELSE pending
     /\ rep' = IF RedateNewer THEN [rep EXCEPT !.pc = "redate"] ELSE RepIdle
     /\ UNCHANGED <<clock, cur, latest, server, ed, fl>>
 
-\* An App.disk task, still under itemLock (Server.kt:392-398): a change recorded since the check gets the
+\* An App.disk task, still under itemLock (Server.kt:381-387): a change recorded since the check gets the
 \* date now() + CLOCK_NOISE_MS, later than any arrival date so far. Then itemLock is released.
 ReportRedate ==
     /\ rep.pc = "redate"
@@ -160,29 +160,29 @@ ReportRedate ==
     /\ rep' = RepIdle
     /\ UNCHANGED <<clock, cur, latest, server, ed, fl>>
 
-\* reportStop with idle (Server.kt:417-421): the player sat paused since its last report. One App.disk
+\* reportStop with idle (Server.kt:406-410): the player sat paused since its last report. One App.disk
 \* task rewrites owner()'s pending entry with the stop's rules applied and the entry's own date
-\* (idleStop, PlayState.kt:63-66), and records nothing when no entry is pending. Its request is a
-\* failed stop under itemLock (Server.kt:433-436), which leaves the server's play state alone, confirms
+\* (idleStop, PlayState.kt:62-65), and records nothing when no entry is pending. Its request is a
+\* failed stop under itemLock (Server.kt:422-425), which leaves the server's play state alone, confirms
 \* nothing and dates nothing again, so it has no further step here.
 IdleStop ==
     /\ Reports
-    /\ pending[cur] # None                                \* PlayState.kt:64
+    /\ pending[cur] # None                                \* PlayState.kt:63
     /\ ~pending[cur].idle                                 \* a second idle stop writes the same copy
     /\ pending' = [pending EXCEPT ![cur].idle = TRUE]
     /\ UNCHANGED <<clock, cur, latest, server, ed, rep, fl>>
 
 -----------------------------------------------------------------------------
-\* runFlush under `flushing`: owner() and its pending file, read on App.disk (Server.kt:585-592).
-\* The hasPendingWork fast path and the recordVersion coalescing (Server.kt:562-581) only decide
+\* runFlush under `flushing`: owner() and its pending file, read on App.disk (Server.kt:569-576).
+\* The hasPendingWork fast path and the recordVersion coalescing (Server.kt:546-565) only decide
 \* whether a caller starts one; a flush may start whenever an entry is pending.
 FlushSnapshot ==
     /\ fl.pc = "idle"
-    /\ pending[cur] # None                                \* Server.kt:592
+    /\ pending[cur] # None                                \* Server.kt:576
     /\ fl' = [pc |-> "fetch", snap |-> pending[cur], view |-> None, u |-> cur]
     /\ UNCHANGED <<clock, cur, pending, latest, server, ed, rep>>
 
-\* One list request for server state, as the Owner; a failure ends the flush (Server.kt:598-603).
+\* One list request for server state, as the Owner; a failure ends the flush (Server.kt:580-585).
 FlushFetch ==
     /\ fl.pc = "fetch"
     /\ \/ fl' = [fl EXCEPT !.pc = "check", !.view = server[FlAcct]]
@@ -190,18 +190,18 @@ FlushFetch ==
     /\ UNCHANGED <<clock, cur, pending, latest, server, ed, rep>>
 
 \* A Semaphore(4) permit, then itemLock, then the still-pending check and shouldPush against the
-\* fetched view (Server.kt:614-619). Either way the item counts as confirmed unless the push fails
-\* (Server.kt:632-633).
+\* fetched view (Server.kt:596-601). Either way the item counts as confirmed unless the push fails
+\* (Server.kt:614-615).
 FlushCheck ==
     /\ fl.pc = "check"
-    /\ FlushLock => ~ReportHoldsLock                      \* Server.kt:617
-    /\ fl' = IF (~FlushRecheck \/ pending[FlAcct] = fl.snap) /\ ShouldPush(fl.snap, fl.view)   \* Server.kt:619
+    /\ FlushLock => ~ReportHoldsLock                      \* Server.kt:599
+    /\ fl' = IF (~FlushRecheck \/ pending[FlAcct] = fl.snap) /\ ShouldPush(fl.snap, fl.view)   \* Server.kt:601
              THEN [fl EXCEPT !.pc = "send"]
              ELSE [fl EXCEPT !.pc = "confirm"]
     /\ UNCHANGED <<clock, cur, pending, latest, server, ed, rep>>
 
-\* POST /UserItems/{id}/UserData as the Owner, with the local LastPlayedDate (Server.kt:620-629).
-\* A failure keeps the entry (Server.kt:643-649); 404 and 401 are not modeled.
+\* POST /UserItems/{id}/UserData as the Owner, with the local LastPlayedDate (Server.kt:602-611).
+\* A failure keeps the entry (Server.kt:625-631); 404 and 401 are not modeled.
 FlushSend ==
     /\ fl.pc = "send"
     /\ \/ /\ server' = [server EXCEPT ![FlAcct] = fl.snap]
@@ -210,7 +210,7 @@ FlushSend ==
           /\ UNCHANGED server
     /\ UNCHANGED <<clock, cur, pending, latest, ed, rep>>
 
-\* owner.pending.confirmAll(confirmed) once every item is done, outside itemLock (Server.kt:656-660).
+\* owner.pending.confirmAll(confirmed) once every item is done, outside itemLock (Server.kt:638-642).
 FlushConfirm ==
     /\ fl.pc = "confirm"
     /\ pending' = Confirm(pending, FlAcct, fl.snap)
@@ -225,7 +225,7 @@ OtherDevice(u) ==
     /\ server' = [server EXCEPT ![u] = Local(clock + 1, u)]
     /\ UNCHANGED <<cur, pending, latest, ed, rep, fl>>
 
-\* switchTo (Server.kt:191): prefs change under synchronized(App) (Server.kt:194), the lock owner() reads under.
+\* switchTo (Server.kt:181): prefs change under synchronized(App) (Server.kt:184), the lock owner() reads under.
 Switch ==
     /\ cur' \in Accounts \ {cur}
     /\ UNCHANGED <<clock, pending, latest, server, ed, rep, fl>>
