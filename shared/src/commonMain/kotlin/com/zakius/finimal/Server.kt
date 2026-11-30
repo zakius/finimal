@@ -66,6 +66,7 @@ import org.jellyfin.sdk.model.api.UserItemDataDto
 import finimal.core.PendingStore
 import finimal.core.PlayState
 import finimal.core.ResumeRules
+import finimal.core.catching
 import finimal.core.idleStop
 import finimal.core.shouldPush
 import finimal.core.serverCandidates
@@ -313,7 +314,7 @@ class Server {
 
     /** True when the server answers at all. If it does, a playback failure lies with the file, not the network. */
     suspend fun reachable(): Boolean = io {
-        val error = runCatching { api.systemApi.getPublicSystemInfo() }.exceptionOrNull()
+        val error = catching { api.systemApi.getPublicSystemInfo() }.exceptionOrNull()
         if (error == null) true else !transient(error)
     }
 
@@ -350,7 +351,7 @@ class Server {
 
     suspend fun reportStart(id: String, mediaSourceId: String, positionTicks: Long, transcoding: Boolean, playSession: String) = io {
         itemLock(id).withLock {
-            runCatching {
+            catching {
                 api.sessionApi.reportPlaybackStart(
                     PlaybackStartInfo(
                         itemId = UUID.fromString(id), mediaSourceId = mediaSourceId, positionTicks = positionTicks,
@@ -387,7 +388,7 @@ class Server {
     private suspend fun report(owner: Owner, id: String, state: PlayState, send: suspend () -> Unit) {
         itemLock(id).withLock {
             if (owner.pending.get(id) != state) return@withLock
-            runCatching { send() }.onSuccess { confirm(owner, id, state) }
+            catching { send() }.onSuccess { confirm(owner, id, state) }
             withContext(App.disk) {
                 val newer = owner.pending.get(id)
                 if (newer != null && newer != state) {
@@ -432,7 +433,7 @@ class Server {
                     if (idle) {
                         // An idle stop confirms nothing: its pending state, if any, goes out with the next flush, which compares dates.
                         // As a failed stop it leaves the server's play state alone, so no change recorded meanwhile needs a new date.
-                        itemLock(id).withLock { runCatching { owner.api.sessionApi.reportPlaybackStopped(stop) } }
+                        itemLock(id).withLock { catching { owner.api.sessionApi.reportPlaybackStopped(stop) } }
                     } else if (state != null) {
                         // Skipped when superseded. The server then ends the playback session on its own.
                         report(owner, id, state) { owner.api.sessionApi.reportPlaybackStopped(stop) }
@@ -612,7 +613,7 @@ class Server {
                         if (aborted.get()) return@async
                         semaphore.withPermit {
                             if (aborted.get()) return@withPermit
-                            runCatching {
+                            catching {
                                 itemLock(id).withLock {
                                     val uuid = UUID.fromString(id)
                                     if (owner.pending.get(id) == local && shouldPush(local, serverStates[uuid].toPlayState())) {

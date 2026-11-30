@@ -87,7 +87,7 @@ Read every counterexample with the pstack **statechart** skill (`/pstack:statech
 | `Target`, `Pick`, `FillerExit` | `computeTarget` (`:403-424`), `fill` (`:429-440`), the call in `fetch` (`:503-508`) |
 | `HeaderArrives`, `CallFails` | `fetch` (`:510-542`), `fill`'s catch (`:465-467`) |
 | `StartChunk`, `SkipChunk`, `SkipFails`, `StopFetch` | `fetch` (`:546-577`), `fill`'s `StorageError` catch (`:443-455`); `OpenPart` only with `PreFixOpenUnlocked` |
-| `WriteChunk`, `BodyFails`, `Commit` | `fetch` (`:578-611`) |
+| `WriteChunk`, `BodyFails`, `Commit` | `fetch` (`:578-615`) |
 | `Finally` | `fill`'s finally (`:469-479`) |
 
 Callers that decide `DeleteFindsEntry` (not hashed; re-read them when they change): `evict`, `clearBuffer` and `removeDownloadBytes` in `app/src/main/kotlin/com/zakius/finimal/Media.kt`, and `evict` and `clearBuffer` in `desktop/src/main/kotlin/com/zakius/finimal/desktop/DesktopMedia.kt`.
@@ -95,8 +95,8 @@ Callers that decide `DeleteFindsEntry` (not hashed; re-read them when they chang
 Hashes of the covered files when the model was last confirmed against them (`run.sh --confirm` rewrites this block):
 
 ```sha256
-0ca91e24840f94ede95a0bfdeef8feeb1267e5e2884851e265b2938a71e39437  core/src/main/kotlin/finimal/core/Scratch.kt
-bf81dd2043a682e115f31747f657c3a908a71564eeb11130ec0d79d55d9f34c3  core/src/main/kotlin/finimal/core/ScratchServer.kt
+545796c89f141e756f22fa74cde40661b94e2f26ba412a0b48411b5c739fc675  core/src/main/kotlin/finimal/core/Scratch.kt
+f0734bb3aaac033ffaa9cf20c5028e21648b31ec603b66ba564cc6bb844a0a97  core/src/main/kotlin/finimal/core/ScratchServer.kt
 ```
 
 ## Known findings
