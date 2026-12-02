@@ -127,7 +127,14 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
-import io.github.peerless2012.ass.media.kt.buildWithAssSupport
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.mkv.MatroskaExtractor
+import io.github.peerless2012.ass.media.AssHandler
+import io.github.peerless2012.ass.media.AssHandlerConfig
+import io.github.peerless2012.ass.media.kt.withAssSupport
+import io.github.peerless2012.ass.media.parser.AssSubtitleParserFactory
 import io.github.peerless2012.ass.media.type.AssRenderType
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
@@ -380,24 +387,9 @@ private fun Playback(
         } else {
             null
         }
-        try {
-            val subs = if (sideloadStreams.isEmpty()) {
-                emptyMap()
-            } else {
-                val fetch = App.platform.scope.async { Media.fetchSubtitles(item, sideload) }
-                withTimeoutOrNull(SUBTITLE_WAIT_MS) { fetch.await() } ?: emptyMap()
-            }
-            val streams = sideloadStreams.associateBy { it.index }
-            val startSub = startSubtitle(source, prefs.subtitle(seriesKey))?.index
-            val audioIndex = prefs.audioLang(seriesKey)?.let { audioIndex(source, it) }
-            val url = if (transcoding) {
-                val burnIn = burnInIndex(source, prefs.subtitle(seriesKey))
-                App.server.transcodeUrl(id, sourceId, audioIndex, burnIn, playSession)
-            } else if (localPlaylist != null) {
-                Uri.fromFile(localPlaylist).toString()
-            } else {
-                withContext(Dispatchers.IO) { Media.streamUrl(item) }
-            }
+        val streams = sideloadStreams.associateBy { it.index }
+        val startSub = startSubtitle(source, prefs.subtitle(seriesKey))?.index
+        fun mediaItem(url: String, subs: Map<Int, java.io.File>): MediaItem {
             val subtitleConfigurations = subs.mapNotNull { (index, file) ->
                 val stream = streams[index] ?: return@mapNotNull null
                 val mime = when (file.extension) {
@@ -416,10 +408,23 @@ private fun Playback(
                     .setSelectionFlags(if (stream.index == startSub) C.SELECTION_FLAG_DEFAULT else 0)
                     .build()
             }
-            val mediaItem = MediaItem.Builder()
+            return MediaItem.Builder()
                 .setUri(url)
                 .setSubtitleConfigurations(subtitleConfigurations)
                 .build()
+        }
+        val fetch = if (sideloadStreams.isEmpty()) null else App.platform.scope.async { Media.fetchSubtitles(item, sideload) }
+        val url = try {
+            val subs = if (fetch == null) emptyMap() else withTimeoutOrNull(SUBTITLE_WAIT_MS) { fetch.await() } ?: emptyMap()
+            val audioIndex = prefs.audioLang(seriesKey)?.let { audioIndex(source, it) }
+            val url = if (transcoding) {
+                val burnIn = burnInIndex(source, prefs.subtitle(seriesKey))
+                App.server.transcodeUrl(id, sourceId, audioIndex, burnIn, playSession)
+            } else if (localPlaylist != null) {
+                Uri.fromFile(localPlaylist).toString()
+            } else {
+                withContext(Dispatchers.IO) { Media.streamUrl(item) }
+            }
             val savedTicks = item.localState().first?.positionTicks ?: 0L
             val resumeMs = savedTicks / TICKS_PER_MS
             val startMs = transcodeFromMs ?: (resumeMs - RESUME_REWIND_MS).coerceAtLeast(0)
@@ -440,12 +445,22 @@ private fun Playback(
             }
             player.trackSelectionParameters = trackParams.build()
             player.setPlaybackSpeed(sessionSpeed)
-            player.setMediaItem(mediaItem, startMs)
+            player.setMediaItem(mediaItem(url, subs), startMs)
             player.prepare()
             player.play()
             launch { App.server.reportStart(id, sourceId, startMs * TICKS_PER_MS, transcoding, playSession) }
+            if (subs.isNotEmpty()) return@LaunchedEffect
+            url
         } finally {
             prewarm?.close()
+        }
+        // On a slow link a typeset track (10+ MB) takes longer than the wait. Add it when it lands instead of playing
+        // the whole episode without it.
+        val late = fetch?.await().orEmpty()
+        val playing = player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY
+        if (late.isNotEmpty() && playing) {
+            player.setMediaItem(mediaItem(url, late), player.currentPosition)
+            player.prepare()
         }
     }
 
@@ -744,17 +759,24 @@ private fun buildPlayer(context: Context, view: VideoView): ExoPlayer {
         .setUsage(C.USAGE_MEDIA)
         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
         .build()
-    return ExoPlayer.Builder(context)
+    // ass-media's buildWithAssSupport, with ZlibMatroskaExtractor in place of its Matroska extractor.
+    val ass = AssHandler(AssRenderType.OVERLAY_OPEN_GL, AssHandlerConfig())
+    val parsers = AssSubtitleParserFactory(ass)
+    val defaults = DefaultExtractorsFactory()
+    val extractors = ExtractorsFactory {
+        defaults.createExtractors().map { if (it is MatroskaExtractor) ZlibMatroskaExtractor(parsers, ass) else it }.toTypedArray()
+    }
+    val sources = DefaultMediaSourceFactory(Media.playerFactory(), extractors).setSubtitleParserFactory(parsers)
+    val player = ExoPlayer.Builder(context)
         .setLoadControl(load)
         .setAudioAttributes(audioAttributes, true)
         .setHandleAudioBecomingNoisy(true)
-        .buildWithAssSupport(
-            context,
-            renderType = AssRenderType.OVERLAY_OPEN_GL,
-            subtitleView = view.subtitleView,
-            dataSourceFactory = Media.playerFactory(),
-            renderersFactory = renderers,
-        )
+        .setMediaSourceFactory(sources)
+        .setRenderersFactory(renderers.withAssSupport(ass))
+        .build()
+    view.subtitleView.withAssSupport(ass)
+    ass.init(player)
+    return player
 }
 
 private fun systemBars(activity: Activity, hidden: Boolean) {
