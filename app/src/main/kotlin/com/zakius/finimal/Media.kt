@@ -32,6 +32,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -668,26 +669,45 @@ object Media : Downloads {
                 async(Dispatchers.IO) {
                     val file = File(dir, "${stream.index}.${subtitleExt(stream)}")
                     if (!file.exists()) {
-                        catching {
-                            val url = App.server.subtitleUrl(id, source.id!!, stream)
-                            http.newCall(Request.Builder().url(url).build()).execute().use { r ->
-                                if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-                                val tmp = File.createTempFile(file.name, ".tmp", dir)
-                                try {
-                                    tmp.outputStream().use { out ->
-                                        r.body.byteStream().copyTo(out)
+                        val fetch = synchronized(subtitleFetches) {
+                            subtitleFetches.getOrPut(file) {
+                                App.platform.scope.async(Dispatchers.IO, CoroutineStart.LAZY) {
+                                    try {
+                                        catching { download(App.server.subtitleUrl(id, source.id!!, stream), file) }
+                                    } finally {
+                                        synchronized(subtitleFetches) { subtitleFetches.remove(file) }
                                     }
-                                    tmp.renameTo(file)
-                                } finally {
-                                    tmp.delete()
                                 }
                             }
                         }
+                        fetch.start()
+                        fetch.await()
                     }
                     if (file.exists()) Pair(stream.index, file) else null
                 }
             }
             fetches.awaitAll().filterNotNull().toMap()
+        }
+    }
+
+    /**
+     * Subtitle downloads in progress, one per file. A prefetch, the player and a replay all ask for the same file, and
+     * a typeset track can be over 10 MB, so parallel copies would each slow the others down on a slow link.
+     */
+    private val subtitleFetches = HashMap<File, Deferred<*>>()
+
+    private fun download(url: String, file: File) {
+        http.newCall(Request.Builder().url(url).build()).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
+            val tmp = File.createTempFile(file.name, ".tmp", file.parentFile)
+            try {
+                tmp.outputStream().use { out ->
+                    r.body.byteStream().copyTo(out)
+                }
+                tmp.renameTo(file)
+            } finally {
+                tmp.delete()
+            }
         }
     }
 }

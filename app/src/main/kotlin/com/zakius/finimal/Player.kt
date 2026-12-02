@@ -387,24 +387,9 @@ private fun Playback(
         } else {
             null
         }
-        try {
-            val subs = if (sideloadStreams.isEmpty()) {
-                emptyMap()
-            } else {
-                val fetch = App.platform.scope.async { Media.fetchSubtitles(item, sideload) }
-                withTimeoutOrNull(SUBTITLE_WAIT_MS) { fetch.await() } ?: emptyMap()
-            }
-            val streams = sideloadStreams.associateBy { it.index }
-            val startSub = startSubtitle(source, prefs.subtitle(seriesKey))?.index
-            val audioIndex = prefs.audioLang(seriesKey)?.let { audioIndex(source, it) }
-            val url = if (transcoding) {
-                val burnIn = burnInIndex(source, prefs.subtitle(seriesKey))
-                App.server.transcodeUrl(id, sourceId, audioIndex, burnIn, playSession)
-            } else if (localPlaylist != null) {
-                Uri.fromFile(localPlaylist).toString()
-            } else {
-                withContext(Dispatchers.IO) { Media.streamUrl(item) }
-            }
+        val streams = sideloadStreams.associateBy { it.index }
+        val startSub = startSubtitle(source, prefs.subtitle(seriesKey))?.index
+        fun mediaItem(url: String, subs: Map<Int, java.io.File>): MediaItem {
             val subtitleConfigurations = subs.mapNotNull { (index, file) ->
                 val stream = streams[index] ?: return@mapNotNull null
                 val mime = when (file.extension) {
@@ -423,10 +408,23 @@ private fun Playback(
                     .setSelectionFlags(if (stream.index == startSub) C.SELECTION_FLAG_DEFAULT else 0)
                     .build()
             }
-            val mediaItem = MediaItem.Builder()
+            return MediaItem.Builder()
                 .setUri(url)
                 .setSubtitleConfigurations(subtitleConfigurations)
                 .build()
+        }
+        val fetch = if (sideloadStreams.isEmpty()) null else App.platform.scope.async { Media.fetchSubtitles(item, sideload) }
+        val url = try {
+            val subs = if (fetch == null) emptyMap() else withTimeoutOrNull(SUBTITLE_WAIT_MS) { fetch.await() } ?: emptyMap()
+            val audioIndex = prefs.audioLang(seriesKey)?.let { audioIndex(source, it) }
+            val url = if (transcoding) {
+                val burnIn = burnInIndex(source, prefs.subtitle(seriesKey))
+                App.server.transcodeUrl(id, sourceId, audioIndex, burnIn, playSession)
+            } else if (localPlaylist != null) {
+                Uri.fromFile(localPlaylist).toString()
+            } else {
+                withContext(Dispatchers.IO) { Media.streamUrl(item) }
+            }
             val savedTicks = item.localState().first?.positionTicks ?: 0L
             val resumeMs = savedTicks / TICKS_PER_MS
             val startMs = transcodeFromMs ?: (resumeMs - RESUME_REWIND_MS).coerceAtLeast(0)
@@ -447,12 +445,22 @@ private fun Playback(
             }
             player.trackSelectionParameters = trackParams.build()
             player.setPlaybackSpeed(sessionSpeed)
-            player.setMediaItem(mediaItem, startMs)
+            player.setMediaItem(mediaItem(url, subs), startMs)
             player.prepare()
             player.play()
             launch { App.server.reportStart(id, sourceId, startMs * TICKS_PER_MS, transcoding, playSession) }
+            if (subs.isNotEmpty()) return@LaunchedEffect
+            url
         } finally {
             prewarm?.close()
+        }
+        // On a slow link a typeset track (10+ MB) takes longer than the wait. Add it when it lands instead of playing
+        // the whole episode without it.
+        val late = fetch?.await().orEmpty()
+        val playing = player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY
+        if (late.isNotEmpty() && playing) {
+            player.setMediaItem(mediaItem(url, late), player.currentPosition)
+            player.prepare()
         }
     }
 
