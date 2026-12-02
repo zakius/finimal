@@ -127,7 +127,14 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
-import io.github.peerless2012.ass.media.kt.buildWithAssSupport
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.mkv.MatroskaExtractor
+import io.github.peerless2012.ass.media.AssHandler
+import io.github.peerless2012.ass.media.AssHandlerConfig
+import io.github.peerless2012.ass.media.kt.withAssSupport
+import io.github.peerless2012.ass.media.parser.AssSubtitleParserFactory
 import io.github.peerless2012.ass.media.type.AssRenderType
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
@@ -744,17 +751,24 @@ private fun buildPlayer(context: Context, view: VideoView): ExoPlayer {
         .setUsage(C.USAGE_MEDIA)
         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
         .build()
-    return ExoPlayer.Builder(context)
+    // ass-media's buildWithAssSupport, with ZlibMatroskaExtractor in place of its Matroska extractor.
+    val ass = AssHandler(AssRenderType.OVERLAY_OPEN_GL, AssHandlerConfig())
+    val parsers = AssSubtitleParserFactory(ass)
+    val defaults = DefaultExtractorsFactory()
+    val extractors = ExtractorsFactory {
+        defaults.createExtractors().map { if (it is MatroskaExtractor) ZlibMatroskaExtractor(parsers, ass) else it }.toTypedArray()
+    }
+    val sources = DefaultMediaSourceFactory(Media.playerFactory(), extractors).setSubtitleParserFactory(parsers)
+    val player = ExoPlayer.Builder(context)
         .setLoadControl(load)
         .setAudioAttributes(audioAttributes, true)
         .setHandleAudioBecomingNoisy(true)
-        .buildWithAssSupport(
-            context,
-            renderType = AssRenderType.OVERLAY_OPEN_GL,
-            subtitleView = view.subtitleView,
-            dataSourceFactory = Media.playerFactory(),
-            renderersFactory = renderers,
-        )
+        .setMediaSourceFactory(sources)
+        .setRenderersFactory(renderers.withAssSupport(ass))
+        .build()
+    view.subtitleView.withAssSupport(ass)
+    ass.init(player)
+    return player
 }
 
 private fun systemBars(activity: Activity, hidden: Boolean) {
