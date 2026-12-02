@@ -355,3 +355,7 @@ jobs:
         run: |
           git log -1 --format=%b --fixed-strings --grep "Release ${GITHUB_REF_NAME#v}" | grep -v '^Co-Authored-By' > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" dist/finimal-*.apk dist/finimal-*.flatpak dist/finimal_*.deb dist/finimal-*.rpm dist/finimal-*.msi dist/finimal-*-windows-x64*.zip dist/finimal-*-desktop-mapping.txt --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
+      - name: Update repo.zakius.xyz
+        env:
+          GH_TOKEN: ${{ secrets.REPO_DISPATCH_TOKEN }}
+        run: gh api repos/zakius/repo/dispatches -f event_type=release
