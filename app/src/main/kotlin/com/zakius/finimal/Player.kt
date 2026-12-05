@@ -759,12 +759,12 @@ private fun buildPlayer(context: Context, view: VideoView): ExoPlayer {
         .setUsage(C.USAGE_MEDIA)
         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
         .build()
-    // ass-media's buildWithAssSupport, with ZlibMatroskaExtractor in place of its Matroska extractor.
+    // ass-media's buildWithAssSupport, with our Matroska extractor (SubtitleSeekExtractor) in place of its own.
     val ass = AssHandler(AssRenderType.OVERLAY_OPEN_GL, AssHandlerConfig())
     val parsers = AssSubtitleParserFactory(ass)
     val defaults = DefaultExtractorsFactory()
     val extractors = ExtractorsFactory {
-        defaults.createExtractors().map { if (it is MatroskaExtractor) ZlibMatroskaExtractor(parsers, ass) else it }.toTypedArray()
+        defaults.createExtractors().map { if (it is MatroskaExtractor) SubtitleSeekExtractor(parsers, ass) else it }.toTypedArray()
     }
     val sources = DefaultMediaSourceFactory(Media.playerFactory(), extractors).setSubtitleParserFactory(parsers)
     val player = ExoPlayer.Builder(context)

@@ -25,7 +25,7 @@ private const val BLOCK = 0xA1
  * compressed bytes as plain text, so libass gets nothing it can show. Each block of such a track is inflated here,
  * before Media3 reads it.
  */
-class ZlibMatroskaExtractor(parsers: SubtitleParser.Factory, ass: AssHandler) : AssMatroskaExtractor(parsers, ass, 0) {
+open class ZlibMatroskaExtractor(parsers: SubtitleParser.Factory, ass: AssHandler) : AssMatroskaExtractor(parsers, ass, 0) {
     private val zlibTracks = HashSet<Long>()
     private var entryNumber = 0L
     private var entryZlib = false
