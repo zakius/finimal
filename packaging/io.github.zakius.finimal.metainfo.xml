@@ -15,10 +15,8 @@
   <launchable type="desktop-id">io.github.zakius.finimal.desktop</launchable>
   <url type="homepage">https://github.com/zakius/finimal</url>
   <content_rating type="oars-1.1"/>
+  <!-- tools/metainfo.sh fills in the version being packaged and the date of its commit. -->
   <releases>
-    <release version="0.9.0" date="2026-10-26"/>
-    <release version="0.8.1" date="2026-10-26"/>
-    <release version="0.8.0" date="2026-10-26"/>
-    <release version="0.7.0" date="2026-10-26"/>
+    <release version="@VERSION@" date="@DATE@"/>
   </releases>
 </component>

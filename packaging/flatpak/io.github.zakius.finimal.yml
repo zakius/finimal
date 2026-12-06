@@ -119,6 +119,6 @@ modules:
       - type: file
         path: ../io.github.zakius.finimal.desktop
       - type: file
-        path: ../io.github.zakius.finimal.metainfo.xml
+        path: ../../build/io.github.zakius.finimal.metainfo.xml
       - type: file
         path: ../finimal.svg

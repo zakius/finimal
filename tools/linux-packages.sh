@@ -9,6 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^finimal.versionName=//p' gradle.properties)
 [ "${1:-}" = --no-gradle ] || ./gradlew -q :desktop:createReleaseDistributable
+tools/metainfo.sh
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 root=$stage/root
@@ -25,7 +26,7 @@ sed -e 's|@APPDIR@|/opt/finimal|' -e "s|@VERSION@|$version|" packaging/finimal-s
 chmod 755 "$root/usr/bin/finimal"
 install -m644 packaging/io.github.zakius.finimal.desktop "$root/usr/share/applications/"
 install -m644 packaging/finimal.svg "$root/usr/share/icons/hicolor/scalable/apps/io.github.zakius.finimal.svg"
-install -m644 packaging/io.github.zakius.finimal.metainfo.xml "$root/usr/share/metainfo/"
+install -m644 build/io.github.zakius.finimal.metainfo.xml "$root/usr/share/metainfo/"
 
 mkdir "$root/DEBIAN"
 cat > "$root/DEBIAN/control" <<CONTROL
