@@ -6,6 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^finimal.versionName=//p' gradle.properties)
 [ "${1:-}" = --no-gradle ] || ./gradlew -q :desktop:createReleaseDistributable
+tools/metainfo.sh
 mkdir -p dist
 # flatpak-builder keeps its state in .flatpak-builder between runs, so libmpv and FFmpeg build only once.
 docker run --rm --privileged -v "$PWD:/src" -w /src ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08 bash -c "
