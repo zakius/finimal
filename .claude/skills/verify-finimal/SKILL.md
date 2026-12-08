@@ -14,8 +14,8 @@ V=.claude/skills/verify-finimal/finimal-verify   # from the repo root
 ## Environment this skill assumes
 
 - JDK: `~/toolchain/jdk-21.0.12+8` (no `java` on PATH). The helper sets `JAVA_HOME`, and `ANDROID_HOME=~/Android/Sdk` when the checkout has no `local.properties` (Gradle configures `:shared`'s Android target even for the desktop).
-- `Xvfb`, `xdotool`, ImageMagick (`import`, `convert`), `tesseract`, `curl`, `jq`, system `libmpv.so.2`.
-- Test server: Docker container `plainfin-test-jellyfin` at `http://localhost:8097`, users `test`/`test` and `test2`/`test`. Libraries `Movies` (`HEVC Test (2021)`, `Subs Test (2022)`, `Test Movie (2020)`) and `Shows` (`Dette er en test show`, seasons 1 and 2). Override with `FV_SERVER=<url>`.
+- `Xvfb`, `xdotool`, ImageMagick (`import`, `convert`), `curl`, `jq`, system `libmpv.so.2`, and `tesseract` for OCR. Without tesseract, `launch` starts the app but can't confirm it is ready, and `text`, `wait` and `click` refuse to run: drive with `xy` and `key`, and judge `shot` images by eye.
+- Test server: Docker container `plainfin-test-jellyfin` at `http://localhost:8097`, users `test`/`test` and `test2`/`test`. Libraries `Movies` and `Shows`. Movies: `Seek & Hide` (3 min, SRT and ASS subtitle tracks), `Subs Test (2022)` and `Test Movie (2020)` (2-min H.264 clips with no subtitles or chapters). Shows: `Dette er en test show`, one season of 2 episodes. The server was recreated with less media than before, so steps in `features/` that need `HEVC Test (2021)`, Season 2, a third episode or chapters don't match it. Override with `FV_SERVER=<url>`.
 - Never touch the `jellyfin` container (the user's real server) or the `finimal-win` / `oganesson-win` containers.
 - Other sessions build on this machine. Before you call a failure real, run `uptime`. At load above 8, a failure counts only if a rerun at low load also fails.
 
@@ -98,4 +98,9 @@ Kills only the app and Xvfb PIDs recorded at launch (never by name; a hook block
 
 ## Secondary surface: Android
 
-The Android app (`app/`) shares the screens. Verify it only on the AVD `plainfin`, addressed by serial (`adb -s emulator-<port>`), never on the physical phone. Build with `./gradlew assembleDebug`; APKs go to `app/build/outputs/apk/debug/`. From the emulator, the test server is `http://10.0.2.2:8097`. This skill has no Android helper yet; the feature map describes the desktop paths only.
+The Android app (`app/`) shares the screens. Verify it only on the AVD `finimal-clip`, addressed by serial (`adb -s emulator-<port>`), never on the physical phone. Build with `./gradlew assembleDebug` or `tools/gradle-in-container.sh assembleDebug`; APKs go to `app/build/outputs/apk/debug/`. From the emulator, the test server is `http://10.0.2.2:8097`. This skill has no Android helper; the feature map describes the desktop paths only.
+
+- Each container build signs with a new debug key, so `adb install -r` fails. Uninstall, install, then log in again.
+- The emulator can't decode 10-bit HEVC and transcodes it. To direct-play a real episode, copy it into the test server's media with `cp --reflink=always` (no extra space; hard links fail across btrfs subvolumes), re-encode only the video to small H.264 (`ffmpeg -i in.mkv -map 0 -c copy -c:v libx264 out.mkv`), and set Settings → Codecs → All. An ffmpeg re-mux undoes mkvmerge's track compression; re-apply it with `mkvmerge --compression <track>:zlib` when the bug depends on it.
+- To slow the link, use the throttling proxy (:8098 → :8097). `adb emu network speed` does not slow traffic to 10.0.2.2.
+- Taps on the seek bar miss: the controls hide before the tap lands. To test a seek, set the resume point on the server (`POST /UserItems/{id}/UserData?userId=<user>` with `PlaybackPositionTicks`) and open the item; the player starts 5 s before it, through the same Media3 seek path. A seek goes through the extractor only when it leaves the buffer (120 s ahead, 15 s behind), so pick a target far from the current position.
