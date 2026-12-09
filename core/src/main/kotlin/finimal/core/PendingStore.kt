@@ -14,7 +14,6 @@ import kotlinx.serialization.json.Json
  * a crash never loses progress.
  */
 class PendingStore(private val file: File) {
-    private val json = Json { ignoreUnknownKeys = true }
     private val states: MutableMap<String, PlayState> =
         if (!file.exists()) {
             mutableMapOf()
@@ -87,6 +86,10 @@ class PendingStore(private val file: File) {
             file.writeAtomically(json.encodeToString(states.toMap()))
         } catch (e: IOException) {
         }
+    }
+
+    private companion object {
+        val json by lazy { Json { ignoreUnknownKeys = true } }
     }
 }
 

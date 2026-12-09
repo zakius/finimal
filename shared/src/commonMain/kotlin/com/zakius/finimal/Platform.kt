@@ -1,6 +1,8 @@
 package com.zakius.finimal
 
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import finimal.core.PendingStore
 import finimal.core.catching
@@ -85,6 +87,26 @@ object App {
     }
     val autoTv get() = platform.autoTv
 
+    @Volatile private var _localChanges = 0
+    @Volatile private var _localChangesState: MutableIntState? = null
+    /** Non-composable snapshot of local play-state changes; avoids initializing [server] or Compose snapshot state. */
+    val localChangesCount: Int get() = _localChanges
+    /** Composable-observable counter bumped on every local play-state change; [localState] reads it so rows redraw. */
+    var localChanges: Int
+        get() {
+            val s = _localChangesState ?: mutableIntStateOf(_localChanges).also { _localChangesState = it }
+            return s.intValue
+        }
+        internal set(value) {
+            _localChanges = value
+            _localChangesState?.intValue = value
+        }
+    fun bumpLocalChanges() {
+        val next = _localChanges + 1
+        _localChanges = next
+        _localChangesState?.intValue = next
+    }
+
     @Volatile private var _sessionExpired = false
     @Volatile private var _sessionExpiredState: MutableState<Boolean>? = null
     var sessionExpired: Boolean
@@ -122,7 +144,7 @@ object App {
         val current = pendingStore
         if (current != null && pendingAccount == account) return current
         val hash = java.security.MessageDigest.getInstance("SHA-1").digest("${account.first}\u0000${account.second}".toByteArray())
-        val name = hash.take(8).joinToString("") { "%02x".format(it) }
+        val name = hexPrefix(hash, 8)
         val file = File(platform.appFiles, "pending-$name.json")
         val legacy = File(platform.appFiles, "pending.json")
         if (account.second != null && legacy.exists() && !file.exists()) catching { legacy.moveOver(file) }
@@ -147,11 +169,77 @@ object App {
      * IO one task at a time, in the order submitted. Play-state records and [Server.flush]'s read
      * share it, so a stop recorded on leaving the player lands before the next list flushes.
      */
-    val disk = Dispatchers.IO.limitedParallelism(1)
+    val disk by lazy { Dispatchers.IO.limitedParallelism(1) }
 
     /**
      * Buffer start and stop, one at a time in order. Kept separate from [disk] so that cache and download
      * locks never hold up play-state records.
      */
-    val buffers = Dispatchers.IO.limitedParallelism(1)
+    val buffers by lazy { Dispatchers.IO.limitedParallelism(1) }
+
+    fun sha1Hex(text: String, byteCount: Int = 20): String {
+        val data = text.toByteArray(Charsets.UTF_8)
+        val bitLen = data.size.toLong() * 8L
+        val padLen = ((56 - (data.size + 1) % 64) + 64) % 64
+        val msg = ByteArray(data.size + 1 + padLen + 8)
+        data.copyInto(msg)
+        msg[data.size] = 0x80.toByte()
+        for (i in 0 until 8) msg[msg.size - 1 - i] = (bitLen ushr (i * 8)).toByte()
+        var h0 = 0x67452301
+        var h1 = 0xEFCDAB89.toInt()
+        var h2 = 0x98BADCFE.toInt()
+        var h3 = 0x10325476
+        var h4 = 0xC3D2E1F0.toInt()
+        val w = IntArray(80)
+        var off = 0
+        while (off < msg.size) {
+            for (i in 0 until 16) {
+                val j = off + i * 4
+                w[i] = ((msg[j].toInt() and 0xFF) shl 24) or
+                    ((msg[j + 1].toInt() and 0xFF) shl 16) or
+                    ((msg[j + 2].toInt() and 0xFF) shl 8) or
+                    (msg[j + 3].toInt() and 0xFF)
+            }
+            for (i in 16 until 80) {
+                w[i] = Integer.rotateLeft(w[i - 3] xor w[i - 8] xor w[i - 14] xor w[i - 16], 1)
+            }
+            var a = h0; var b = h1; var c = h2; var d = h3; var e = h4
+            for (i in 0 until 80) {
+                val f: Int
+                val k: Int
+                when {
+                    i < 20 -> { f = (b and c) or (b.inv() and d); k = 0x5A827999 }
+                    i < 40 -> { f = b xor c xor d; k = 0x6ED9EBA1 }
+                    i < 60 -> { f = (b and c) or (b and d) or (c and d); k = 0x8F1BBCDC.toInt() }
+                    else -> { f = b xor c xor d; k = 0xCA62C1D6.toInt() }
+                }
+                val temp = Integer.rotateLeft(a, 5) + f + e + k + w[i]
+                e = d; d = c; c = Integer.rotateLeft(b, 30); b = a; a = temp
+            }
+            h0 += a; h1 += b; h2 += c; h3 += d; h4 += e
+            off += 64
+        }
+        val out = ByteArray(20)
+        val hs = intArrayOf(h0, h1, h2, h3, h4)
+        for (i in 0 until 5) {
+            val v = hs[i]
+            out[i * 4] = (v ushr 24).toByte()
+            out[i * 4 + 1] = (v ushr 16).toByte()
+            out[i * 4 + 2] = (v ushr 8).toByte()
+            out[i * 4 + 3] = v.toByte()
+        }
+        return hexPrefix(out, byteCount)
+    }
+
+    internal fun hexPrefix(bytes: ByteArray, count: Int = bytes.size): String {
+        val chars = CharArray(count * 2)
+        for (i in 0 until count) {
+            val v = bytes[i].toInt() and 0xFF
+            chars[i * 2] = HEX[v ushr 4]
+            chars[i * 2 + 1] = HEX[v and 0x0F]
+        }
+        return String(chars)
+    }
+
+    private const val HEX = "0123456789abcdef"
 }

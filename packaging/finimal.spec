@@ -22,6 +22,14 @@ restart from episode 1, buffers to the end of the episode on disk, and plays thr
 %install
 cp -a %{stage}/. %{buildroot}/
 
+%post
+/usr/bin/finimal --train-aot >/dev/null 2>&1 || :
+
+%postun
+if [ "$1" -eq 0 ]; then
+  rm -f /opt/finimal/finimal-*.aot /opt/finimal/finimal-*.jsa
+fi
+
 %files
 /opt/finimal
 /usr/bin/finimal

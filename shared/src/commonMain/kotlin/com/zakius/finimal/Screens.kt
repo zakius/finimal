@@ -122,6 +122,7 @@ import coil3.request.ImageRequest
 import coil3.size.Size
 import androidx.compose.runtime.State
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
@@ -152,10 +153,7 @@ data class LibraryEntry(val id: String, val name: String)
 object ListSnapshots {
     private val json by lazy { Json { ignoreUnknownKeys = true } }
     private val dir get() = File(App.platform.appCache, "lists")
-    private fun hexHash(key: List<Any?>): String {
-        val digest = MessageDigest.getInstance("SHA-1").digest(key.joinToString("\u0000").toByteArray())
-        return digest.joinToString("") { byte -> "%02x".format(byte) }
-    }
+    private fun hexHash(key: List<Any?>): String = App.sha1Hex(key.joinToString("\u0000"))
     private fun file(key: List<Any?>) = File(dir, "${hexHash(key)}.json")
     private fun fastLibrariesFile(key: List<Any?>) = File(dir, "${hexHash(key)}.tsv")
 
@@ -178,6 +176,13 @@ object ListSnapshots {
 
     /** Writes only when the list actually changed, skipping multi-MB JSON serialization on identical refreshes. */
     fun writeIfChanged(key: List<Any?>, list: List<BaseItemDto>, previous: List<BaseItemDto>?) {
+        if (key.size == 2) {
+            val same = previous != null && previous.size == list.size &&
+                previous.indices.all { i -> previous[i].id == list[i].id && previous[i].name == list[i].name }
+            if (same && fastLibrariesFile(key).exists()) return
+            writeFastLibraries(key, list)
+            return
+        }
         if (previous != null && previous == list && file(key).exists()) return
         write(key, list)
     }
@@ -332,7 +337,7 @@ private fun loadFresh(
                     if (last?.first != k) last = Pair(k, Result.success(existingEntry.items))
                     return@coroutineScope
                 }
-                val changesBefore = App.server.localChanges
+                val changesBefore = App.localChangesCount
                 val pushed = App.server.flush()
                 val result = if (pushed != null && unreachable(pushed)) {
                     Result.failure(pushed)
@@ -757,6 +762,7 @@ fun LibrariesScreen(modifier: Modifier, push: (Screen) -> Unit) {
     val libList = libs.result?.getOrNull()
     LaunchedEffect(libList) {
         val ids = libList?.map { it.id.toString() } ?: return@LaunchedEffect
+        withFrameNanos {}
         AppCache.prefetchLibrariesFromDisk(ids)
         val entry = AppCache.getList(AppCache.listKey())
         if (entry?.fromNetwork == true) AppCache.prefetchLibrariesNetwork(ids)

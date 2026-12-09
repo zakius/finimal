@@ -77,7 +77,7 @@ object AppCache {
         key: List<Any?>,
         list: List<BaseItemDto>,
         fromNetwork: Boolean,
-        localChanges: Int = App.server.localChanges,
+        localChanges: Int = App.localChangesCount,
         fetchedAtMs: Long = System.currentTimeMillis(),
     ) {
         synchronized(lock) {
@@ -103,7 +103,7 @@ object AppCache {
     fun isListFresh(entry: ListEntry, maxAgeMs: Long = 5_000L): Boolean =
         entry.fromNetwork &&
             (System.currentTimeMillis() - entry.fetchedAtMs) < maxAgeMs &&
-            entry.localChangesAtFetch == App.server.localChanges &&
+            entry.localChangesAtFetch == App.localChangesCount &&
             !App.server.hasPendingWork()
 
     /**
@@ -168,14 +168,14 @@ object AppCache {
 
     fun getFreshItem(itemId: String, maxAgeMs: Long = 15_000L): BaseItemDto? = synchronized(lock) {
         val entry = items[itemKey(itemId)] ?: return null
-        if (System.currentTimeMillis() - entry.fetchedAtMs < maxAgeMs && entry.localChangesAtFetch == App.server.localChanges) {
+        if (System.currentTimeMillis() - entry.fetchedAtMs < maxAgeMs && entry.localChangesAtFetch == App.localChangesCount) {
             entry.item
         } else {
             null
         }
     }
 
-    fun putItem(itemId: String, item: BaseItemDto, localChanges: Int = App.server.localChanges) {
+    fun putItem(itemId: String, item: BaseItemDto, localChanges: Int = App.localChangesCount) {
         val key = itemKey(itemId)
         synchronized(lock) {
             items[key] = ItemEntry(item, System.currentTimeMillis(), localChanges)
@@ -201,7 +201,7 @@ object AppCache {
                 }
             }
             val created = App.platform.scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
-                val changes = App.server.localChanges
+                val changes = App.localChangesCount
                 val loaded = App.server.item(itemId, flushFirst = false)
                 if (generation.get() == gen) {
                     synchronized(lock) { items[key] = ItemEntry(loaded, System.currentTimeMillis(), changes) }
@@ -217,7 +217,7 @@ object AppCache {
             }
             return active.await()
         }
-        val changes = App.server.localChanges
+        val changes = App.localChangesCount
         val loaded = App.server.item(itemId, flushFirst = true)
         if (generation.get() == gen) {
             synchronized(lock) { items[key] = ItemEntry(loaded, System.currentTimeMillis(), changes) }
@@ -305,7 +305,7 @@ object AppCache {
                 val cacheKey = listOf(base, user, id, sort, unplayed, "")
                 val existing = getList(cacheKey)
                 if (existing != null && isListFresh(existing, maxAgeMs = 30_000L)) continue
-                val changes = App.server.localChanges
+                val changes = App.localChangesCount
                 val list = catching { App.server.items(id, sort, unplayed, "") }.getOrNull() ?: return@launchSpeculative
                 if (generation.get() != gen) return@launchSpeculative
                 putList(cacheKey, list, fromNetwork = true, localChanges = changes)
@@ -338,7 +338,7 @@ object AppCache {
             val fetchSeasons = seasonsCached == null || !isListFresh(seasonsCached, maxAgeMs = 30_000L)
             val fetchEpisodes = episodesCached == null || !isListFresh(episodesCached, maxAgeMs = 30_000L)
             if (!fetchSeasons && !fetchEpisodes) return@launchSpeculative
-            val changes = App.server.localChanges
+            val changes = App.localChangesCount
             val sJob = if (fetchSeasons) async { catching { App.server.seasons(seriesId) }.getOrNull() } else null
             val eJob = if (fetchEpisodes) async { catching { App.server.episodes(seriesId) }.getOrNull() } else null
             val s = sJob?.await()

@@ -2,7 +2,13 @@ import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Arrays
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 plugins {
     id("org.jetbrains.kotlin.jvm")
@@ -49,10 +55,17 @@ val versionName = providers.gradleProperty("finimal.versionName").get()
 compose.desktop {
     application {
         mainClass = "com.zakius.finimal.desktop.MainKt"
-        jvmArgs += "-Dfinimal.version=$versionName"
+        jvmArgs += listOf(
+            "-Dfinimal.version=$versionName",
+            "-XX:TieredStopAtLevel=1",
+            "-XX:CICompilerCount=2",
+            "-Dskiko.rendering.laf.global=false",
+            "-Dskiko.linux.autodpi=false",
+        )
         buildTypes.release.proguard {
             configurationFiles.from(project.file("proguard-rules.pro"))
             obfuscate = true
+            joinOutputJars = true
         }
         nativeDistributions {
             targetFormats(TargetFormat.Msi)
@@ -117,14 +130,86 @@ fun trimSkiaIcu(lib: File) {
     }
     lib.writeBytes(out)
 }
+// Repacks a jar uncompressed (STORED) so the JVM reads classes without runtime zlib inflation and outer
+// packages (.deb/.rpm/.msi/.zip/Flatpak) compress across the whole jar.
+fun repackJarStored(jar: File) {
+    val tmp = File(jar.parentFile, "${jar.name}.stored")
+    ZipFile(jar).use { zin ->
+        ZipOutputStream(tmp.outputStream().buffered()).use { zout ->
+            zout.setMethod(ZipOutputStream.STORED)
+            val entries = zin.entries()
+            while (entries.hasMoreElements()) {
+                val e = entries.nextElement()
+                val bytes = if (e.isDirectory) ByteArray(0) else zin.getInputStream(e).use { it.readBytes() }
+                val crc = CRC32().apply { update(bytes) }.value
+                val out = ZipEntry(e.name).apply {
+                    method = ZipEntry.STORED
+                    size = bytes.size.toLong()
+                    compressedSize = bytes.size.toLong()
+                    this.crc = crc
+                    time = e.time
+                }
+                zout.putNextEntry(out)
+                if (bytes.isNotEmpty()) zout.write(bytes)
+                zout.closeEntry()
+            }
+        }
+    }
+    Files.move(tmp.toPath(), jar.toPath(), StandardCopyOption.REPLACE_EXISTING)
+}
+
 tasks.matching { it.name == "createDistributable" || it.name == "createReleaseDistributable" }.configureEach {
     doLast {
         val libs = outputs.files.asFileTree.matching { include("**/lib/app/*skiko*.so", "**/app/icudtl.dat") }.files
         check(libs.isNotEmpty()) { "no ICU data of Skia's in ${outputs.files.files}" }
         libs.forEach(::trimSkiaIcu)
-        if (System.getProperty("os.name") != "Linux") return@doLast
-        val strip = ProcessBuilder(listOf("strip", "--strip-unneeded") + libs.map { it.path }).inheritIO().start()
-        check(strip.waitFor() == 0) { "strip failed" }
+        val os = System.getProperty("os.name")
+        val isWindows = os.startsWith("Windows")
+        val appDir = libs.first().parentFile
+        // Extract libjnidispatch next to the app so JNA never unpacks a fresh temp file on every start.
+        val jnaEntryPath = if (isWindows) "com/sun/jna/win32-x86-64/jnidispatch.dll" else "com/sun/jna/linux-x86-64/libjnidispatch.so"
+        val jnaOutName = jnaEntryPath.substringAfterLast('/')
+        ZipFile(jna.singleFile).use { zf ->
+            zf.getEntry(jnaEntryPath)?.let { entry ->
+                zf.getInputStream(entry).use { inp -> File(appDir, jnaOutName).writeBytes(inp.readBytes()) }
+            }
+        }
+        // Append $APPDIR-dependent JVM options to finimal.cfg.
+        val cfg = File(appDir, "finimal.cfg")
+        if (cfg.isFile) {
+            val extra = mutableListOf(
+                "java-options=-Djna.boot.library.path=\$APPDIR",
+                "java-options=-Djna.nounpack=true",
+            )
+            if (isWindows) extra += "java-options=-Dsun.java2d.d3d=false"
+            val existing = cfg.readText()
+            val toAdd = extra.filterNot { it in existing }
+            if (toAdd.isNotEmpty()) {
+                val sep = if (existing.endsWith("\n")) "" else "\n"
+                cfg.appendText(toAdd.joinToString("\n", prefix = sep, postfix = "\n"))
+            }
+        }
+        // Repack release jars uncompressed for faster cold classloading.
+        if (name == "createReleaseDistributable") {
+            appDir.listFiles { f -> f.isFile && f.extension == "jar" }?.forEach(::repackJarStored)
+        }
+        if (os == "Linux") {
+            val strip = ProcessBuilder(listOf("strip", "--strip-unneeded") + libs.map { it.path }).inheritIO().start()
+            check(strip.waitFor() == 0) { "strip failed" }
+        }
+        // Generate the bundled runtime's base classes.jsa (jlink omits it), so dynamic AppCDS works out of the box.
+        val appRoot = if (isWindows) appDir.parentFile else appDir.parentFile.parentFile
+        val launcher = File(appRoot, if (isWindows) "finimal.exe" else "bin/finimal")
+        if (launcher.isFile) {
+            val jsa = File(appRoot, if (isWindows) "runtime/bin/server/classes.jsa" else "lib/runtime/lib/server/classes.jsa")
+            if (jsa.exists()) jsa.delete()
+            val dump = ProcessBuilder(launcher.path).apply {
+                environment()["JAVA_TOOL_OPTIONS"] = "-Xshare:dump"
+                redirectErrorStream(true)
+            }.start()
+            dump.inputStream.readBytes()
+            check(dump.waitFor() == 0) { "classes.jsa dump failed" }
+        }
     }
 }
 

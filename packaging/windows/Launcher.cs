@@ -11,6 +11,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -29,30 +30,53 @@ static class Launcher
         bool quiet = Array.IndexOf(args, "--check-player") >= 0;
         try
         {
-            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             string app = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app");
-            string java = FindJava();
+            int javaVersion;
+            string java = FindJava(out javaVersion);
             bool mpv = HasMpv();
             if (java == null || !mpv) Download(java == null, !mpv, quiet);
-            if (java == null) java = FindJava();
+            if (java == null) java = FindJava(out javaVersion);
             if (java == null) throw new Exception("The downloaded Java runtime doesn't start.");
             if (quiet) Console.WriteLine("Java: " + java);
-            return Run(java, app, args);
+            return Run(java, javaVersion, app, args);
         }
         catch (Exception e)
         {
             string text = "finimal can't start: " + e.Message + "\n\nIt needs Java 21 or newer (Eclipse Temurin, for one) and libmpv-2.dll in " +
                 Roaming + ". The full finimal download includes both.";
             if (quiet) Console.Error.WriteLine(text);
-            else MessageBox.Show(text, "finimal", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            else ShowError(text);
             return 1;
         }
     }
 
-    // The newest Java 21 or later with the desktop module: the one downloaded before, JAVA_HOME, the PATH, then what
-    // installers register (Oracle and most others under JavaSoft, Temurin, Microsoft's build, Azul Zulu).
-    static string FindJava()
+    // Kept out of Main so System.Windows.Forms.dll is never loaded on normal launches.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void ShowError(string text)
     {
+        MessageBox.Show(text, "finimal", MessageBoxButtons.OK, MessageBoxIcon.Error);
+    }
+
+    // The newest Java 21 or later with the desktop module: cached path first, then downloaded JRE, JAVA_HOME, PATH,
+    // and what installers register (Oracle and most others under JavaSoft, Temurin, Microsoft's build, Azul Zulu).
+    static string FindJava(out int bestVersion)
+    {
+        string cacheFile = Path.Combine(Local, "java.cache");
+        try
+        {
+            if (File.Exists(cacheFile))
+            {
+                string[] lines = File.ReadAllLines(cacheFile);
+                int cachedVer;
+                if (lines.Length >= 2 && int.TryParse(lines[0], out cachedVer) && cachedVer >= 21 && File.Exists(lines[1]))
+                {
+                    bestVersion = cachedVer;
+                    return lines[1];
+                }
+            }
+        }
+        catch (Exception) { }
+
         var homes = new List<string>();
         homes.Add(Path.Combine(Local, "java", Pins.JreDir));
         homes.Add(Environment.GetEnvironmentVariable("JAVA_HOME"));
@@ -68,12 +92,21 @@ static class Launcher
             AddHomes(homes, hive, @"SOFTWARE\Azul Systems\Zulu", "", "InstallationPath");
         }
         string best = null;
-        int bestVersion = 20;
+        bestVersion = 20;
         foreach (string home in homes)
         {
             if (string.IsNullOrEmpty(home)) continue;
             int version = JavaVersion(home);
             if (version > bestVersion) { best = Path.GetFullPath(Path.Combine(home, "bin", "javaw.exe")); bestVersion = version; }
+        }
+        if (best != null)
+        {
+            try
+            {
+                Directory.CreateDirectory(Local);
+                File.WriteAllLines(cacheFile, new[] { bestVersion.ToString(), best });
+            }
+            catch (Exception) { }
         }
         return best;
     }
@@ -169,6 +202,7 @@ static class Launcher
     // Downloads a zip, checks its SHA-256 and unpacks it into dir; a partial download leaves nothing behind.
     static void Fetch(string url, string sha256, string dir, string what, Action<string, int> show)
     {
+        ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
         Directory.CreateDirectory(dir);
         string zip = Path.Combine(dir, "download.part");
         var request = (HttpWebRequest)WebRequest.Create(url);
@@ -210,11 +244,36 @@ static class Launcher
 
     // Runs javaw with app\finimal.cfg's class path, options and main class, as jpackage's launcher would. It waits for
     // the app so the exit code and any redirected output come through.
-    static int Run(string java, string app, string[] args)
+    static int Run(string java, int javaVersion, string app, string[] args)
     {
         var classpath = new List<string>();
         var command = new StringBuilder();
         string main = null;
+        string cacheDir = Path.Combine(Local, "cache");
+        try { Directory.CreateDirectory(cacheDir); } catch (Exception) { }
+        bool isCheck = Array.IndexOf(args, "--check-player") >= 0;
+        if (javaVersion >= 23) command.Append("-XX:+UseSerialGC ");
+        else command.Append("-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1 ");
+        if (!isCheck)
+        {
+            if (javaVersion >= 25)
+            {
+                string aot = Path.Combine(cacheDir, "finimal-jdk" + javaVersion + ".aot");
+                string cfgPath = Path.Combine(app, "finimal.cfg");
+                bool valid = File.Exists(aot)
+                    && File.GetLastWriteTimeUtc(aot) >= File.GetLastWriteTimeUtc(cfgPath)
+                    && File.GetLastWriteTimeUtc(aot) >= File.GetLastWriteTimeUtc(java);
+                if (valid)
+                    command.Append(Quote("-XX:AOTCache=" + aot)).Append(" -XX:AOTMode=auto -Xlog:aot=off -Xlog:cds=off ");
+                else
+                    command.Append(Quote("-XX:AOTCacheOutput=" + aot)).Append(" -Xlog:aot=off -Xlog:cds=off ");
+            }
+            else
+            {
+                string jsa = Path.Combine(cacheDir, "finimal.jsa");
+                command.Append(Quote("-XX:SharedArchiveFile=" + jsa)).Append(" -XX:+AutoCreateSharedArchive -Xlog:cds=off -Xlog:cds+dynamic=off ");
+            }
+        }
         foreach (string raw in File.ReadAllLines(Path.Combine(app, "finimal.cfg")))
         {
             string line = raw.Replace("$APPDIR", app);

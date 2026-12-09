@@ -30,7 +30,7 @@ class Prefs(private val p: KeyValueStore) {
             accountsCache = emptyList()
             return emptyList()
         }
-        val parsed = catching { json.decodeFromString<List<Account>>(saved) }.getOrNull().orEmpty()
+        val parsed = catching { parseAccountsFast(saved) ?: json.decodeFromString<List<Account>>(saved) }.getOrNull().orEmpty()
         accountsCache = parsed
         return parsed
     }
@@ -258,13 +258,98 @@ class Prefs(private val p: KeyValueStore) {
     }
 
     private companion object {
-        val json = Json { ignoreUnknownKeys = true }
+        val json by lazy { Json { ignoreUnknownKeys = true } }
         val USER_KEYS = setOf("maxHeight", "subtitleScale", "doubleTapSeconds")
         val USER_PREFIXES = listOf("keepNext.", "audio.", "sub.")
 
         fun pinHash(pin: String, salt: String = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }): String {
             val digest = MessageDigest.getInstance("SHA-256").digest("$salt:$pin".toByteArray())
             return salt + ":" + digest.joinToString("") { "%02x".format(it) }
+        }
+
+        /** Parses the flat JSON array of [Account] objects without loading `kotlinx.serialization` on cold start. */
+        private fun parseAccountsFast(s: String): List<Account>? {
+            var i = 0
+            val n = s.length
+            fun ws() { while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) i++ }
+            fun str(): String? {
+                if (i >= n || s[i] != '"') return null
+                i++
+                val sb = StringBuilder()
+                while (i < n) {
+                    val c = s[i++]
+                    if (c == '"') return sb.toString()
+                    if (c == '\\') {
+                        if (i >= n) return null
+                        when (val e = s[i++]) {
+                            '"', '\\', '/' -> sb.append(e)
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'u' -> {
+                                if (i + 4 > n) return null
+                                val code = s.substring(i, i + 4).toIntOrNull(16) ?: return null
+                                sb.append(code.toChar())
+                                i += 4
+                            }
+                            else -> return null
+                        }
+                    } else sb.append(c)
+                }
+                return null
+            }
+            ws()
+            if (i >= n || s[i++] != '[') return null
+            val list = ArrayList<Account>(4)
+            ws()
+            if (i < n && s[i] == ']') return list
+            while (i < n) {
+                ws()
+                if (i >= n || s[i++] != '{') return null
+                var userId: String? = null
+                var name: String? = null
+                var token: String? = null
+                var pin: String? = null
+                ws()
+                if (i < n && s[i] != '}') {
+                    while (true) {
+                        ws()
+                        val key = str() ?: return null
+                        ws()
+                        if (i >= n || s[i++] != ':') return null
+                        ws()
+                        val value: String? = if (i < n && s[i] == '"') {
+                            str() ?: return null
+                        } else if (s.startsWith("null", i)) {
+                            i += 4
+                            null
+                        } else {
+                            return null
+                        }
+                        when (key) {
+                            "userId" -> userId = value
+                            "name" -> name = value
+                            "token" -> token = value
+                            "pin" -> pin = value
+                        }
+                        ws()
+                        if (i < n && s[i] == ',') { i++; continue }
+                        if (i < n && s[i] == '}') { i++; break }
+                        return null
+                    }
+                } else if (i < n) {
+                    i++
+                }
+                if (userId == null || name == null || token == null) return null
+                list.add(Account(userId, name, token, pin))
+                ws()
+                if (i < n && s[i] == ',') { i++; continue }
+                if (i < n && s[i] == ']') return list
+                return null
+            }
+            return null
         }
     }
 }

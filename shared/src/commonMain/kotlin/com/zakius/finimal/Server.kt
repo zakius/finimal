@@ -434,8 +434,7 @@ class Server {
     }
 
     /** Bumped on every local play-state change; [localState] reads it so rows redraw without a refetch. */
-    var localChanges by mutableIntStateOf(0)
-        private set
+    val localChanges: Int get() = App.localChanges
 
     private val recorded = java.util.concurrent.ConcurrentHashMap<String, PlayState>()
 
@@ -451,7 +450,7 @@ class Server {
         pending.put(id, state)
         App.downloads?.rememberState(id, state)
         recordVersion.incrementAndGet()
-        localChanges++
+        App.bumpLocalChanges()
         return owner
     }
 
@@ -488,7 +487,7 @@ class Server {
                     for ((id, state) in entries) downloads.rememberState(id, state)
                 }
                 recordVersion.incrementAndGet()
-                localChanges++
+                App.bumpLocalChanges()
                 owner
             }
         } finally {
@@ -509,7 +508,7 @@ class Server {
 
     private fun confirm(owner: Owner, id: String, state: PlayState) {
         owner.pending.confirm(id, state)
-        localChanges++
+        App.bumpLocalChanges()
     }
 
     /**
@@ -568,6 +567,7 @@ class Server {
 
     private suspend fun runFlush(): Throwable? = flushing.withLock {
         val snapshot = withContext(App.disk) {
+            if (App.pending.isEmpty()) return@withContext null
             val current = owner()
             if (current == null) null else current to current.pending.all()
         }
@@ -638,7 +638,7 @@ class Server {
         } finally {
             if (confirmed.isNotEmpty()) {
                 owner.pending.confirmAll(confirmed)
-                localChanges++
+                App.bumpLocalChanges()
             }
         }
         abortError.get() ?: firstFailure.get()
@@ -664,7 +664,7 @@ fun UserItemDataDto?.toPlayState(): PlayState? {
 
 /** The server state with any unsynced local state on top. The Boolean is true when the local state differs from the server's. */
 fun BaseItemDto.localState(): Pair<PlayState?, Boolean> {
-    App.server.localChanges // Reading this makes a composable caller redraw on the next local change.
+    App.localChanges // Reading this makes a composable caller redraw on the next local change.
     val local = if (App.pendingLoadedEmpty()) null else App.pending.get(id.toString())
     val state = local ?: userData.toPlayState()
     return Pair(state, local != null)

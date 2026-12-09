@@ -60,11 +60,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.PointerInputChange
@@ -527,8 +524,13 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
 
 private class Skip(val label: String, val onClick: () -> Unit)
 
-private val playerKeys = setOf(Key.Spacebar, Key.K, Key.MediaPlayPause, Key.DirectionLeft, Key.J, Key.DirectionRight, Key.L,
-    Key.DirectionUp, Key.DirectionDown, Key.M, Key.F, Key.N, Key.MediaNext, Key.PageUp, Key.PageDown, Key.Escape)
+private val playerKeyCodes = setOf(
+    java.awt.event.KeyEvent.VK_SPACE, java.awt.event.KeyEvent.VK_K, Key.MediaPlayPause.nativeKeyCode,
+    java.awt.event.KeyEvent.VK_LEFT, java.awt.event.KeyEvent.VK_J, java.awt.event.KeyEvent.VK_RIGHT, java.awt.event.KeyEvent.VK_L,
+    java.awt.event.KeyEvent.VK_UP, java.awt.event.KeyEvent.VK_DOWN, java.awt.event.KeyEvent.VK_M, java.awt.event.KeyEvent.VK_F,
+    java.awt.event.KeyEvent.VK_N, Key.MediaNext.nativeKeyCode, java.awt.event.KeyEvent.VK_PAGE_UP, java.awt.event.KeyEvent.VK_PAGE_DOWN,
+    java.awt.event.KeyEvent.VK_ESCAPE,
+)
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -628,27 +630,27 @@ private fun VideoSurface(
         null
     }
 
-    val keys by rememberUpdatedState { e: KeyEvent ->
+    val keys by rememberUpdatedState { e: java.awt.event.KeyEvent ->
         if (menu) false
         // Consume the key release too. Otherwise a focused button clicks on Space release, undoing the toggle.
-        else if (e.type == KeyEventType.KeyUp) e.key in playerKeys
-        else if (e.type != KeyEventType.KeyDown) false
+        else if (e.id == java.awt.event.KeyEvent.KEY_RELEASED) e.keyCode in playerKeyCodes
+        else if (e.id != java.awt.event.KeyEvent.KEY_PRESSED) false
         else {
             interact()
-            when (e.key) {
-                Key.Spacebar, Key.K, Key.MediaPlayPause -> { togglePlay(); true }
-                Key.DirectionLeft, Key.J -> { seekBy(-step); true }
-                Key.DirectionRight, Key.L -> { seekBy(step); true }
-                Key.DirectionUp -> { volumeBy(5.0); true }
-                Key.DirectionDown -> { volumeBy(-5.0); true }
-                Key.M -> { mpv.command("cycle", "mute"); true }
-                Key.F -> { toggleFullscreen(); true }
-                Key.N, Key.MediaNext -> {
+            when (e.keyCode) {
+                java.awt.event.KeyEvent.VK_SPACE, java.awt.event.KeyEvent.VK_K, Key.MediaPlayPause.nativeKeyCode -> { togglePlay(); true }
+                java.awt.event.KeyEvent.VK_LEFT, java.awt.event.KeyEvent.VK_J -> { seekBy(-step); true }
+                java.awt.event.KeyEvent.VK_RIGHT, java.awt.event.KeyEvent.VK_L -> { seekBy(step); true }
+                java.awt.event.KeyEvent.VK_UP -> { volumeBy(5.0); true }
+                java.awt.event.KeyEvent.VK_DOWN -> { volumeBy(-5.0); true }
+                java.awt.event.KeyEvent.VK_M -> { mpv.command("cycle", "mute"); true }
+                java.awt.event.KeyEvent.VK_F -> { toggleFullscreen(); true }
+                java.awt.event.KeyEvent.VK_N, Key.MediaNext.nativeKeyCode -> {
                     if (next != null) onPlay(next.id.toString())
                     true
                 }
-                Key.PageUp, Key.PageDown -> {
-                    val ms = chapterSeek(chapterStarts, currentPositionMs(), forward = e.key == Key.PageDown)
+                java.awt.event.KeyEvent.VK_PAGE_UP, java.awt.event.KeyEvent.VK_PAGE_DOWN -> {
+                    val ms = chapterSeek(chapterStarts, currentPositionMs(), forward = e.keyCode == java.awt.event.KeyEvent.VK_PAGE_DOWN)
                     if (ms != null) {
                         onSeek(ms, true)
                         val chapter = chapters.first { it.startMs == ms }
@@ -656,7 +658,7 @@ private fun VideoSurface(
                     }
                     true
                 }
-                Key.Escape -> {
+                java.awt.event.KeyEvent.VK_ESCAPE -> {
                     if (fullscreen) toggleFullscreen() else onBack()
                     true
                 }
@@ -665,7 +667,7 @@ private fun VideoSurface(
         }
     }
     DisposableEffect(window) {
-        val handler: (KeyEvent) -> Boolean = { keys(it) }
+        val handler: (java.awt.event.KeyEvent) -> Boolean = { keys(it) }
         window?.keys = handler
         onDispose { if (window?.keys === handler) window.keys = null }
     }

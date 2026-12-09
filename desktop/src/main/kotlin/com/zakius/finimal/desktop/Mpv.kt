@@ -68,7 +68,11 @@ private object Lib {
             val category = if (os.startsWith("Mac")) LC_NUMERIC_MAC else LC_NUMERIC_LINUX
             libc.setlocale(category, "C")
         }
-        val names = listOf("mpv", "libmpv.so.2", "libmpv-2", "mpv-2", "mpv-1")
+        val names = if (os.startsWith("Windows")) {
+            listOf("libmpv-2", "mpv-2", "mpv", "mpv-1")
+        } else {
+            listOf("libmpv.so.2", "mpv", "mpv-2", "mpv-1")
+        }
         val loaded = names.firstNotNullOfOrNull { name -> catching { Native.load(name, LibMpv::class.java) }.getOrNull() }
         loaded ?: throw UnsatisfiedLinkError("libmpv not found (tried ${names.joinToString()}). On Linux install libmpv2.")
     }

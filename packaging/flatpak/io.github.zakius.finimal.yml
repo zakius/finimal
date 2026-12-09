@@ -104,8 +104,6 @@ modules:
     buildsystem: simple
     build-commands:
       - cp -a app /app/finimal
-      # jlink leaves out the Java runtime's base class-data archive, which the launcher's app archive builds on.
-      - JAVA_TOOL_OPTIONS=-Xshare:dump /app/finimal/bin/finimal
       - sed 's|@APPDIR@|/app/finimal|' finimal.sh | install -Dm755 /dev/stdin /app/bin/finimal
       - install -Dm644 io.github.zakius.finimal.desktop -t /app/share/applications
       - install -Dm644 io.github.zakius.finimal.metainfo.xml -t /app/share/metainfo

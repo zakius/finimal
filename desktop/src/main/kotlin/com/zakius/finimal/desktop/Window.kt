@@ -1,73 +1,162 @@
 package com.zakius.finimal.desktop
 
-import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.unit.DpSize
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.WindowPlacement
-import androidx.compose.ui.window.WindowPosition
-import androidx.compose.ui.window.WindowState
 import finimal.core.catching
+import java.awt.Frame
 import java.awt.GraphicsEnvironment
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import java.awt.KeyEventDispatcher
+import java.awt.KeyboardFocusManager
 import java.awt.Rectangle
 import java.awt.Toolkit
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import java.awt.event.KeyEvent
+import java.awt.event.WindowStateListener
+import javax.swing.JFrame
+import javax.swing.SwingUtilities
+import javax.swing.Timer
 
-val LocalWindow = compositionLocalOf<WindowControl?> { null }
+/** Restored window bounds and placement, computed with pure AWT (no Compose imports on startup). */
+data class RestoredWindow(val bounds: Rectangle, val maximized: Boolean, val centered: Boolean)
 
-class WindowControl(val state: WindowState) {
-    var title by mutableStateOf("finimal")
-    /** The player's key handler, which sees every key in the window first. */
-    var keys: ((androidx.compose.ui.input.key.KeyEvent) -> Boolean)? = null
-    private var beforeFullscreen = WindowPlacement.Floating
-
-    val fullscreen get() = state.placement == WindowPlacement.Fullscreen
-
-    fun setFullscreen(on: Boolean) {
-        if (on == fullscreen) return
-        if (on) {
-            beforeFullscreen = state.placement
-            state.placement = WindowPlacement.Fullscreen
-            return
+class WindowControl(val frame: JFrame) {
+    var title: String = "finimal"
+        set(value) {
+            field = value
+            if (SwingUtilities.isEventDispatchThread()) frame.title = value
+            else SwingUtilities.invokeLater { frame.title = value }
         }
-        // Return to maximized if it was maximized, not to the older floating size. Go through floating first, because
-        // on X11 a fullscreen window told to maximize stays fullscreen.
-        state.placement = WindowPlacement.Floating
-        if (beforeFullscreen == WindowPlacement.Maximized) scope.launch {
-            delay(150)
-            if (state.placement == WindowPlacement.Floating) state.placement = WindowPlacement.Maximized
+
+    /** The player's key handler, which sees every key in the active window first. */
+    @Volatile var keys: ((KeyEvent) -> Boolean)? = null
+
+    private var beforeFullscreenMaximized = false
+    private var attached = false
+
+    @Volatile private var _fullscreen = false
+    @Volatile private var _fullscreenState: MutableState<Boolean>? = null
+    val fullscreen: Boolean
+        get() {
+            val s = _fullscreenState ?: mutableStateOf(_fullscreen).also { _fullscreenState = it }
+            return s.value
+        }
+
+    private var saveTimer: Timer? = null
+
+    private val keyDispatcher = KeyEventDispatcher { e ->
+        val handler = keys
+        if (handler != null && KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow === frame) {
+            handler(e)
+        } else {
+            false
         }
     }
 
-    private val scope = MainScope()
+    /** Attaches listeners and key dispatcher after the first frame paints so startup avoids Swing Timer/KFM work and spurious initial saves. */
+    fun attachListeners() {
+        if (attached) return
+        attached = true
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(keyDispatcher)
+        frame.addComponentListener(object : ComponentAdapter() {
+            override fun componentMoved(e: ComponentEvent) = scheduleSave()
+            override fun componentResized(e: ComponentEvent) = scheduleSave()
+        })
+        frame.addWindowStateListener(WindowStateListener { scheduleSave() })
+    }
 
-    fun toggleFullscreen() = setFullscreen(!fullscreen)
+    private fun scheduleSave() {
+        if (_fullscreen) return
+        val timer = saveTimer ?: Timer(500) { save() }.apply { isRepeats = false }.also { saveTimer = it }
+        timer.restart()
+    }
+
+    fun setFullscreen(on: Boolean) {
+        if (on == _fullscreen) return
+        val run = {
+            if (on != _fullscreen) {
+                val device = frame.graphicsConfiguration.device
+                if (on) {
+                    beforeFullscreenMaximized = (frame.extendedState and Frame.MAXIMIZED_BOTH) != 0
+                    _fullscreen = true
+                    _fullscreenState?.value = true
+                    device.fullScreenWindow = frame
+                } else {
+                    _fullscreen = false
+                    _fullscreenState?.value = false
+                    if (device.fullScreenWindow === frame) device.fullScreenWindow = null
+                    // Return to maximized if it was maximized, not to the older floating size. Go through floating first,
+                    // because on X11 a fullscreen window told to maximize right away stays fullscreen.
+                    frame.extendedState = Frame.NORMAL
+                    if (beforeFullscreenMaximized) {
+                        Timer(150) {
+                            if (!_fullscreen && frame.extendedState == Frame.NORMAL) {
+                                frame.extendedState = Frame.MAXIMIZED_BOTH
+                            }
+                        }.apply { isRepeats = false }.start()
+                    }
+                }
+            }
+        }
+        if (SwingUtilities.isEventDispatchThread()) run() else SwingUtilities.invokeLater(run)
+    }
+
+    fun toggleFullscreen() = setFullscreen(!_fullscreen)
+
+    fun dispose() {
+        val pending = saveTimer?.isRunning == true
+        saveTimer?.stop()
+        if (pending) save()
+        if (attached) {
+            attached = false
+            KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(keyDispatcher)
+        }
+    }
+
+    /** Remembers the floating bounds and whether the window was maximized. Fullscreen is the player's business and is never restored. */
+    fun save() {
+        if (_fullscreen) return
+        val maximized = (frame.extendedState and Frame.MAXIMIZED_BOTH) != 0
+        val bounds = frame.bounds
+        store.edit {
+            if (maximized) {
+                put("window.maximized", true)
+            } else {
+                put("window.maximized", false)
+                put("window.width", bounds.width)
+                put("window.height", bounds.height)
+                put("window.x", bounds.x)
+                put("window.y", bounds.y)
+            }
+        }
+    }
 
     companion object {
         private val store get() = DesktopPlatform.store
 
-        /** Restores where and how big the window was when it last moved. The first time, or if that is off-screen, it is centred at 1280×800. */
-        fun restore(): WindowControl {
+        /**
+         * Restores where and how big the window was when it last moved. The first time, or if that is off-screen,
+         * it is centred at 1280×800. Matches [saved] against raw monitor bounds first so `Toolkit.getScreenInsets`
+         * (which walks top-level X11 windows) runs at most once.
+         */
+        fun restoreBounds(): RestoredWindow {
             fun int(key: String) = (store[key] as Number?)?.toInt()
-            val saved = Rectangle(int("window.x") ?: 0, int("window.y") ?: 0, int("window.width") ?: 1280, int("window.height") ?: 800)
+            val savedX = int("window.x")
+            val savedY = int("window.y")
+            val placed = savedX != null && savedY != null
+            val saved = Rectangle(savedX ?: 0, savedY ?: 0, int("window.width") ?: 1280, int("window.height") ?: 800)
+            val maximized = store["window.maximized"] == true
             val bounds = catching {
                 val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
-                val screens = ge.screenDevices.map { it.defaultConfiguration }.map { c ->
-                    val i = Toolkit.getDefaultToolkit().getScreenInsets(c)
-                    val b = c.bounds
-                    Rectangle(b.x + i.left, b.y + i.top, b.width - i.left - i.right, b.height - i.top - i.bottom)
-                }
-                fit(saved, int("window.x") != null && int("window.y") != null, ge.maximumWindowBounds, screens)
+                val configs = ge.screenDevices.map { it.defaultConfiguration }
+                val target = if (placed) configs.firstOrNull { it.bounds.intersects(saved) } else null
+                val chosen = target ?: ge.defaultScreenDevice.defaultConfiguration
+                val b = chosen.bounds
+                val i = Toolkit.getDefaultToolkit().getScreenInsets(chosen)
+                val area = Rectangle(b.x + i.left, b.y + i.top, b.width - i.left - i.right, b.height - i.top - i.bottom)
+                fit(saved, target != null, area, listOf(area))
             }.getOrNull() // Fails when headless.
-            val placement = if (store["window.maximized"] == true) WindowPlacement.Maximized else WindowPlacement.Floating
-            val position = if (bounds != null) WindowPosition(bounds.x.dp, bounds.y.dp) else WindowPosition(Alignment.Center)
-            val size = bounds ?: saved
-            return WindowControl(WindowState(placement = placement, position = position, size = DpSize(size.width.dp, size.height.dp)))
+            return RestoredWindow(bounds ?: saved, maximized, centered = bounds == null)
         }
 
         /**
@@ -84,27 +173,6 @@ class WindowControl(val state: WindowState) {
             val x = saved.x.coerceIn(area.x, area.x + area.width - w)
             val y = saved.y.coerceIn(area.y, area.y + area.height - h)
             return Rectangle(x, y, w, h)
-        }
-    }
-
-    /** Remembers the floating bounds and whether the window was maximized. Fullscreen is the player's business and is never restored. */
-    fun save() {
-        val s = state
-        store.edit {
-            when (s.placement) {
-                WindowPlacement.Maximized -> put("window.maximized", true)
-                WindowPlacement.Floating -> {
-                    put("window.maximized", false)
-                    put("window.width", s.size.width.value.toInt())
-                    put("window.height", s.size.height.value.toInt())
-                    val position = s.position
-                    if (position is WindowPosition.Absolute) {
-                        put("window.x", position.x.value.toInt())
-                        put("window.y", position.y.value.toInt())
-                    }
-                }
-                WindowPlacement.Fullscreen -> {}
-            }
         }
     }
 }

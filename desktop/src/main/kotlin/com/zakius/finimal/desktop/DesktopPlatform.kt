@@ -38,11 +38,11 @@ private object Dirs {
 object DesktopPlatform : Platform {
     override val versionName = System.getProperty("finimal.version") ?: "dev"
     override val android = false
-    override val appFiles = Dirs.data.apply { mkdirs() }
-    override val appCache = Dirs.cache.apply { mkdirs() }
-    override val store = JsonFileStore(File(Dirs.config, "settings.json"))
+    override val appFiles by lazy { Dirs.data.apply { mkdirs() } }
+    override val appCache by lazy { Dirs.cache.apply { mkdirs() } }
+    override val store by lazy { JsonFileStore(File(Dirs.config, "settings.json")) }
     override val autoTv = false
-    override val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    override val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main) }
     // mpv decodes everything, so nothing transcodes unless the "Direct play up to" setting caps the height.
     override val transcodeHeight = 2160
     override val downloads = null
@@ -76,6 +76,7 @@ object DesktopPlatform : Platform {
     override fun evictBuffer() = DesktopMedia.evict()
     override fun clearBuffer() = DesktopMedia.clearBuffer()
     override fun prefetchImages(urls: List<String>, diskOnly: Boolean) {
+        ComposeHost.registerImageLoader()
         val ctx = PlatformContext.INSTANCE
         val loader = SingletonImageLoader.get(ctx)
         val networkPolicy = if (diskOnly) CachePolicy.DISABLED else CachePolicy.ENABLED
