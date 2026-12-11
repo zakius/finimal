@@ -250,3 +250,9 @@ afterEvaluate {
         defaultComposeRulesFile.set(trimmed)
     }
 }
+
+tasks.register<JavaExec>("interactionBench") {
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("com.zakius.finimal.desktop.InteractionBenchKt")
+    jvmArgs("-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=2", "-Xms256m", "-Xmx256m", "-Djava.awt.headless=true")
+}
