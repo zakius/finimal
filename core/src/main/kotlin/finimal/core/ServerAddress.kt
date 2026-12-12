@@ -48,9 +48,9 @@ fun splitServerAddress(url: String?): Pair<String, String> {
     val scheme = url.substringBefore("://", "")
     val rest = url.substringAfter("://")
     val authority = rest.substringBefore('/')
+    if (!hasPort(authority)) return (if (url.startsWith("://")) rest else url) to ""
     val path = rest.substring(authority.length)
     val prefix = if (scheme.isEmpty()) "" else "$scheme://"
-    if (!hasPort(authority)) return "$prefix$authority$path" to ""
     return "$prefix${authority.substringBeforeLast(':')}$path" to authority.substringAfterLast(':')
 }
 
