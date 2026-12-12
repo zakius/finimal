@@ -6,6 +6,7 @@ data class CacheEntry(val key: String, val bytes: Long, val lastAccessMs: Long, 
 fun evictionOrder(entries: List<CacheEntry>, limitBytes: Long, protectedKey: String? = null): List<String> {
     val buffer = entries.filter { !it.pinned }
     var total = buffer.sumOf { it.bytes }
+    if (total <= limitBytes) return emptyList()
     val out = mutableListOf<String>()
     val candidates = buffer.filter { it.key != protectedKey }
     for (e in candidates.sortedBy { it.lastAccessMs }) {
