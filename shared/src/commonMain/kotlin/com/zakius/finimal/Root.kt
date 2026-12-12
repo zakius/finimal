@@ -356,9 +356,10 @@ fun audioIndex(source: MediaSourceInfo, lang: String) =
 /** Players use short codes ("ja") while the server keeps three letters ("jpn"). */
 fun sameLanguage(a: String?, b: String): Boolean {
     if (a == null) return false
+    if (a == b) return true
     // isO3Language throws for a code it doesn't know; then only the same text counts as the same language.
     val sameCode = catching { Locale.forLanguageTag(a).isO3Language == Locale.forLanguageTag(b).isO3Language }
-    return sameCode.getOrDefault(a == b)
+    return sameCode.getOrDefault(false)
 }
 
 /**
