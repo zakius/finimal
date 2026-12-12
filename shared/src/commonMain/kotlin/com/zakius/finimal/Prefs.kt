@@ -264,9 +264,9 @@ class Prefs(private val p: KeyValueStore) {
         val USER_KEYS = setOf("maxHeight", "subtitleScale", "doubleTapSeconds")
         val USER_PREFIXES = listOf("keepNext.", "audio.", "sub.")
 
-        fun pinHash(pin: String, salt: String = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }): String {
+        fun pinHash(pin: String, salt: String = App.hexPrefix(ByteArray(16).also { SecureRandom().nextBytes(it) })): String {
             val digest = MessageDigest.getInstance("SHA-256").digest("$salt:$pin".toByteArray())
-            return salt + ":" + digest.joinToString("") { "%02x".format(it) }
+            return salt + ":" + App.hexPrefix(digest)
         }
 
         /** Parses the flat JSON array of [Account] objects without loading `kotlinx.serialization` on cold start. */
