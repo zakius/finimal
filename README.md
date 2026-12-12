@@ -60,7 +60,7 @@ If you are not sure, try `arm64-v8a` first. When Android says the app isn't comp
 
 For updates, add `https://github.com/zakius/finimal` to [Obtainium](https://github.com/ImranR98/Obtainium). It picks the APK that matches your device; if it asks, choose with the table above.
 
-Android 8.0 (API 26) or later is required.
+Android 10 (API 29) or later is required.
 
 ### Linux
 

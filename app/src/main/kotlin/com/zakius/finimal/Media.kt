@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
-import android.os.Build
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.core.app.NotificationCompat
@@ -785,10 +784,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     }
 
     private val openDownloads by lazy {
-        if (Build.VERSION.SDK_INT >= 26) {
-            val notificationManager = applicationContext.getSystemService(NotificationManager::class.java)
-            notificationManager.createNotificationChannel(NotificationChannel("downloads", "Downloads", NotificationManager.IMPORTANCE_LOW))
-        }
+        val notificationManager = applicationContext.getSystemService(NotificationManager::class.java)
+        notificationManager.createNotificationChannel(NotificationChannel("downloads", "Downloads", NotificationManager.IMPORTANCE_LOW))
         val intent = Intent(applicationContext, MainActivity::class.java).putExtra(MainActivity.EXTRA_DOWNLOADS, true)
         PendingIntent.getActivity(applicationContext, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
@@ -804,8 +801,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             .setOnlyAlertOnce(true)
             .setContentIntent(openDownloads)
             .build()
-        return if (Build.VERSION.SDK_INT >= 29) ForegroundInfo(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        else ForegroundInfo(NOTIFICATION_ID, n)
+        return ForegroundInfo(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 
     private companion object { const val NOTIFICATION_ID = 1 }

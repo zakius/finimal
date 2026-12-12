@@ -4,7 +4,7 @@ A Jellyfin client for Android, Linux and Windows that goes straight to the libra
 
 ## Scope
 
-- Android phone and tablet, portrait and landscape, and Android TV and TV boxes. Minimum API 26. No Google Play Services: it must run on EMUI.
+- Android phone and tablet, portrait and landscape, and Android TV and TV boxes. Minimum API 29 (Android 10). No Google Play Services: it must run on EMUI.
 - One server, several users. Username/password login; each account's token is stored.
   - Accounts: the avatar at the top right of Libraries opens the list, to switch or "Add account" (a login for the same server, whose fields are locked). At a cold start with two or more accounts, "Who's watching?" comes first; with one, it opens. Logged out with accounts left, the picker shows, never an account picked for the user.
   - A session the server ends keeps the account and its PIN; logging in again restores it. The download notification never opens over "Who's watching?".

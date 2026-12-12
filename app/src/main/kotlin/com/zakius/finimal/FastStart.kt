@@ -510,7 +510,7 @@ class LoginFastView(
         col.addView(portErrorText, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
 
         userField = makeEditText("", "", InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_NEXT).apply {
-            if (Build.VERSION.SDK_INT >= 26) setAutofillHints(View.AUTOFILL_HINT_USERNAME)
+            setAutofillHints(View.AUTOFILL_HINT_USERNAME)
         }
         val userBox = OutlinedGlyphBox(context, dp(16).toFloat(), colors.outline, colors.primary, colors.error).apply {
             addView(labeledField("Username", userField))
@@ -519,7 +519,7 @@ class LoginFastView(
 
         passField = makeEditText("", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD, EditorInfo.IME_ACTION_DONE).apply {
             transformationMethod = PasswordTransformationMethod.getInstance()
-            if (Build.VERSION.SDK_INT >= 26) setAutofillHints(View.AUTOFILL_HINT_PASSWORD)
+            setAutofillHints(View.AUTOFILL_HINT_PASSWORD)
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_DONE) {
                     submit()

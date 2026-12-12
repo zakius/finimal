@@ -3,7 +3,6 @@ package com.zakius.finimal
 import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecProfileLevel
 import android.media.MediaCodecList
-import android.os.Build
 import finimal.core.Decoders
 import finimal.core.DirectPlayLimits
 import finimal.core.VideoInfo
@@ -29,9 +28,7 @@ object HardwareDecoders : Decoders {
     private val all by lazy { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { !it.isEncoder && it.hardware() } }
     private val capabilitiesCache = java.util.concurrent.ConcurrentHashMap<String, List<MediaCodecInfo.CodecCapabilities>>()
 
-    private fun MediaCodecInfo.hardware() =
-        if (Build.VERSION.SDK_INT >= 29) isHardwareAccelerated
-        else !name.startsWith("OMX.google.") && !name.startsWith("c2.android.")
+    private fun MediaCodecInfo.hardware() = isHardwareAccelerated
 
     private fun capabilities(codec: String): List<MediaCodecInfo.CodecCapabilities> =
         capabilitiesCache.computeIfAbsent(codec) { key ->
@@ -51,7 +48,7 @@ object HardwareDecoders : Decoders {
         for (caps in capabilities(codec)) {
             val video = caps.videoCapabilities ?: continue
             // Rated sustained rates where the vendor lists them; the plain size check is far more generous.
-            val points = if (Build.VERSION.SDK_INT >= 29) video.supportedPerformancePoints else null
+            val points = video.supportedPerformancePoints
             val fitsHere = if (!points.isNullOrEmpty()) {
                 val wanted = MediaCodecInfo.VideoCapabilities.PerformancePoint(width, height, fps.toInt().coerceAtLeast(1))
                 points.any { point -> point.covers(wanted) }
