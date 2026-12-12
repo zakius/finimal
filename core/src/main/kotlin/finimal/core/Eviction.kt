@@ -4,12 +4,12 @@ data class CacheEntry(val key: String, val bytes: Long, val lastAccessMs: Long, 
 
 /** Unpinned keys to remove, oldest first, until the unpinned total fits [limitBytes]. Downloads have no limit but the disk. */
 fun evictionOrder(entries: List<CacheEntry>, limitBytes: Long, protectedKey: String? = null): List<String> {
-    val buffer = entries.filter { !it.pinned }
-    var total = buffer.sumOf { it.bytes }
+    var total = entries.sumOf { if (it.pinned) 0L else it.bytes }
     if (total <= limitBytes) return emptyList()
     val out = mutableListOf<String>()
-    val candidates = buffer.filter { it.key != protectedKey }
-    for (e in candidates.sortedBy { it.lastAccessMs }) {
+    val candidates = entries.filterTo(ArrayList()) { !it.pinned && it.key != protectedKey }
+    candidates.sortWith { a, b -> a.lastAccessMs.compareTo(b.lastAccessMs) }
+    for (e in candidates) {
         if (total <= limitBytes) break
         out += e.key
         total -= e.bytes
