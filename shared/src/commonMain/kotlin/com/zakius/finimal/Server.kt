@@ -677,7 +677,15 @@ fun subtitleExt(stream: MediaStream) = when (val c = stream.codec?.lowercase()) 
 }
 
 /** No HTTP answer: a timeout, unknown host, refused connection or failed TLS. */
-fun unreachable(e: Throwable) = e is TimeoutException || generateSequence(e) { it.cause }.any { it is IOException }
+fun unreachable(e: Throwable): Boolean {
+    if (e is TimeoutException) return true
+    var cause: Throwable? = e
+    while (cause != null) {
+        if (cause is IOException) return true
+        cause = cause.cause
+    }
+    return false
+}
 
 /** Worth retrying later: there was no answer, or the server had an internal error. */
 fun transient(e: Throwable) = unreachable(e) || (e is InvalidStatusException && e.status >= 500)
