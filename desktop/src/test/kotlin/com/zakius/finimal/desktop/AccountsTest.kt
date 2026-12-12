@@ -85,4 +85,15 @@ class AccountsTest {
         assertTrue(opensDownloadsOver(listOf(Screen.Libraries, Screen.Play("x"))))
         assertFalse(opensDownloadsOver(listOf(Screen.Libraries, Screen.Downloads)))
     }
+
+    @Test fun coldAccountsPreserveEscapedNamesAndSavedPins() {
+        val store = Store()
+        val prefs = Prefs(store)
+        prefs.login("test", "token", "a", "Zoë \"A\"")
+        prefs.setPin("a", "4321")
+        val restored = Prefs(store)
+        val account = restored.accounts().single()
+        assertEquals("Zoë \"A\"", account.name)
+        assertTrue(restored.pinMatches(account, "4321"))
+    }
 }
