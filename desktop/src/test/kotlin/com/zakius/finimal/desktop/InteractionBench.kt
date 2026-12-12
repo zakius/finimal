@@ -14,6 +14,8 @@ import org.jellyfin.sdk.model.api.*
 @Volatile private var sink: Any? = null
 
 private fun bench(name: String, count: Int, action: () -> Any?) {
+    val selected = System.getProperty("bench")
+    if (selected != null && name != selected) return
     val bean = ManagementFactory.getThreadMXBean() as ThreadMXBean
     val times = mutableListOf<Long>()
     val bytes = mutableListOf<Long>()
