@@ -317,8 +317,22 @@ fun episodeLabel(ep: BaseItemDto) = "S${ep.parentIndexNumber ?: "?"}E${ep.indexN
 
 fun formatMs(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
-    if (s >= 3600) return "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60)
-    return "%d:%02d".format(s / 60, s % 60)
+    // Formatter uses the locale's digits. Keep that behaviour for non-Latin numbering systems.
+    if (java.text.DecimalFormatSymbols.getInstance().zeroDigit != '0') {
+        if (s >= 3600) return "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60)
+        return "%d:%02d".format(s / 60, s % 60)
+    }
+    return buildString {
+        if (s >= 3600) {
+            append(s / 3600)
+            append(':')
+            if (s / 60 % 60 < 10) append('0')
+        }
+        append(s / 60 % 60)
+        append(':')
+        if (s % 60 < 10) append('0')
+        append(s % 60)
+    }
 }
 
 /** The next episode in season order, never the server's Next Up. Specials and missing episodes are skipped. */
