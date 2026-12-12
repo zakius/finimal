@@ -368,7 +368,22 @@ fun sameLanguage(a: String?, b: String): Boolean {
  */
 fun sideloadedSubs(item: BaseItemDto, transcode: Boolean): List<MediaStream> {
     val streams = item.mediaSources?.firstOrNull()?.mediaStreams.orEmpty()
-    return streams.filter { it.type == MediaStreamType.SUBTITLE && (it.isExternal || (transcode && it.isTextSubtitleStream)) }
+    var first: MediaStream? = null
+    var multiple: ArrayList<MediaStream>? = null
+    for (i in streams.indices) {
+        val stream = streams[i]
+        if (stream.type != MediaStreamType.SUBTITLE || !(stream.isExternal || (transcode && stream.isTextSubtitleStream))) continue
+        if (first == null) {
+            first = stream
+        } else {
+            if (multiple == null) {
+                multiple = ArrayList()
+                multiple.add(first)
+            }
+            multiple.add(stream)
+        }
+    }
+    return multiple ?: listOfNotNull(first)
 }
 
 /** The subtitles remembered for a series. Null, nothing remembered, means the server's default. */
