@@ -254,5 +254,6 @@ afterEvaluate {
 tasks.register<JavaExec>("interactionBench") {
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("com.zakius.finimal.desktop.InteractionBenchKt")
+    providers.gradleProperty("bench").orNull?.let { systemProperty("bench", it) }
     jvmArgs("-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=2", "-Xms256m", "-Xmx256m", "-Djava.awt.headless=true")
 }
