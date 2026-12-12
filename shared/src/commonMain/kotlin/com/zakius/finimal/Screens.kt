@@ -37,8 +37,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.VisualTransformation
 import org.jellyfin.sdk.model.api.LocationType
-import finimal.core.EpisodeRef
-import finimal.core.keepNextWindow
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.toggleable
@@ -497,23 +495,20 @@ private fun markAllAction(onChanged: () -> Unit): (List<BaseItemDto>) -> Unit {
 
 /** Where to pick up a series: the unfinished episode last played, else the first unplayed one after it, else the first. Null once all is played. */
 fun upNext(episodes: List<BaseItemDto>): BaseItemDto? {
-    val playable = ArrayList<BaseItemDto>(episodes.size)
-    val refs = ArrayList<EpisodeRef>(episodes.size)
-    val playedById = HashMap<String, Boolean>(episodes.size)
+    var latest = Long.MIN_VALUE
+    var next: BaseItemDto? = null
     for (ep in episodes) {
         if (ep.parentIndexNumber == 0 || ep.locationType == LocationType.VIRTUAL) continue
-        val id = ep.id.toString()
         val state = ep.localState().first
-        playable += ep
-        refs += EpisodeRef(id, state)
-        playedById[id] = state?.played == true
+        val date = state?.lastPlayedMs
+        // The newest anchor supersedes earlier candidates, including on ties after a bulk mark.
+        if (date != null && date >= latest) {
+            latest = date
+            next = null
+        }
+        if (next == null && state?.played != true) next = ep
     }
-    if (playable.isEmpty()) return null
-    val window = keepNextWindow(refs, playable.size).toHashSet()
-    return playable.firstOrNull { ep ->
-        val id = ep.id.toString()
-        id in window && playedById[id] != true
-    }
+    return next
 }
 
 private suspend fun startOver(item: BaseItemDto, push: (Screen) -> Unit) {
