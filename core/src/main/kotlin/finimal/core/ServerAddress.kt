@@ -23,7 +23,8 @@ fun serverCandidates(server: String, port: String): List<String> {
     }
     if (hasPort(authority)) return listOf("https://$authority$path", "http://$authority$path")
     if (p == "443") return listOf("https://$authority$path")
-    return listOf("https://${withPort(p)}", "http://${withPort(p)}")
+    val address = withPort(p)
+    return listOf("https://$address", "http://$address")
 }
 
 /**
