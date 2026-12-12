@@ -323,10 +323,13 @@ fun formatMs(ms: Long): String {
 
 /** The next episode in season order, never the server's Next Up. Specials and missing episodes are skipped. */
 fun nextEpisode(item: BaseItemDto, siblings: List<BaseItemDto>): BaseItemDto? {
-    val playable = siblings.filter { it.parentIndexNumber != 0 && it.locationType != LocationType.VIRTUAL }
-    val index = playable.indexOfFirst { it.id == item.id }
-    if (index == -1) return null
-    return playable.getOrNull(index + 1)
+    var found = false
+    for (episode in siblings) {
+        if (episode.parentIndexNumber == 0 || episode.locationType == LocationType.VIRTUAL) continue
+        if (found) return episode
+        found = episode.id == item.id
+    }
+    return null
 }
 
 fun playerTitle(item: BaseItemDto) =
