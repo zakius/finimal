@@ -137,7 +137,9 @@ class Prefs(private val p: KeyValueStore) {
         val learned = learnedPixelRate(codec) ?: Long.MAX_VALUE
         if (pixelRate < learned) p.edit { put("learnedRate.$codec", pixelRate) }
     }
-    fun learnedCodecs() = p.keys().filter { it.startsWith("learnedRate.") }.map { it.removePrefix("learnedRate.") }
+    fun learnedCodecs() = p.keys().mapNotNull { key ->
+        if (key.startsWith("learnedRate.")) key.substring("learnedRate.".length) else null
+    }
     fun forgetLearned() = p.edit {
         for (codec in learnedCodecs()) put("learnedRate.$codec", null)
     }
