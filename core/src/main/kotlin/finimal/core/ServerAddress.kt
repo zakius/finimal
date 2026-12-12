@@ -35,11 +35,9 @@ fun defaultPortFor(server: String): String? {
     val rest = server.trim().substringAfter("://").substringBefore('/')
     if (hasPort(bracketIpv6(rest))) return null
     val host = rest.removePrefix("[").substringBefore(']').lowercase()
-    val singleLabel = '.' !in host
-    val ipLiteral = ':' in host || host.all { it.isDigit() || it == '.' }
-    val localSuffixes = listOf(".local", ".lan", ".home", ".internal", ".localhost", ".home.arpa")
-    val localSuffix = localSuffixes.any { suffix -> host.endsWith(suffix) }
-    val local = singleLabel || ipLiteral || localSuffix
+    val local = '.' !in host || ':' in host || host.all { it.isDigit() || it == '.' } ||
+        host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".home") ||
+        host.endsWith(".internal") || host.endsWith(".localhost") || host.endsWith(".home.arpa")
     return if (local) DEFAULT_JELLYFIN_PORT else "443"
 }
 
