@@ -382,18 +382,21 @@ sealed interface SubtitleChoice {
  * one, else the first that isn't forced, since a forced track carries only signs and songs.
  */
 fun startSubtitle(source: MediaSourceInfo, choice: SubtitleChoice?): MediaStream? {
-    val subs = source.mediaStreams.orEmpty().filter { it.type == MediaStreamType.SUBTITLE }
-    val serverDefault = subs.firstOrNull { it.index == source.defaultSubtitleStreamIndex }
-    val lang = when (choice) {
-        null -> return serverDefault
-        SubtitleChoice.Off -> return null
-        is SubtitleChoice.Language -> choice.code
+    if (choice == SubtitleChoice.Off) return null
+    val streams = source.mediaStreams.orEmpty()
+    val defaultIndex = source.defaultSubtitleStreamIndex
+    val serverDefault = if (defaultIndex == null) null else streams.firstOrNull {
+        it.type == MediaStreamType.SUBTITLE && it.index == defaultIndex
     }
-    val inLanguage = subs.filter { sameLanguage(it.language, lang) }
-    if (serverDefault != null && serverDefault in inLanguage) return serverDefault
-    val full = inLanguage.firstOrNull { !it.isForced }
-    if (full != null) return full
-    return inLanguage.firstOrNull()
+    if (choice !is SubtitleChoice.Language) return serverDefault
+    if (serverDefault != null && sameLanguage(serverDefault.language, choice.code)) return serverDefault
+    var forced: MediaStream? = null
+    for (stream in streams) {
+        if (stream.type != MediaStreamType.SUBTITLE || !sameLanguage(stream.language, choice.code)) continue
+        if (!stream.isForced) return stream
+        if (forced == null) forced = stream
+    }
+    return forced
 }
 
 /** For a transcode: a picture subtitle (PGS, VobSub) in the chosen language to burn into the video, when no text one is in it. */
