@@ -146,7 +146,7 @@ object AppCache {
         }
 
         return when (sort) {
-            Sort.NAME -> filtered.sortedBy { (it.sortName ?: it.name.orEmpty()).lowercase() }
+            Sort.NAME -> filtered.sortedWith(byName)
             Sort.ADDED -> {
                 if (filtered.isNotEmpty() && filtered.all { it.dateCreated == null }) return null
                 filtered.sortedWith(
@@ -162,6 +162,21 @@ object AppCache {
                 )
             }
         }
+    }
+
+    private val byName = Comparator<BaseItemDto> { a, b ->
+        compareNames(a.sortName ?: a.name.orEmpty(), b.sortName ?: b.name.orEmpty())
+    }
+
+    // Fold only the common prefix. Keep full Unicode lowercasing for contextual and expanding mappings.
+    private fun compareNames(a: String, b: String): Int {
+        for (i in 0 until minOf(a.length, b.length)) {
+            if (a[i].code > 127 || b[i].code > 127) return a.lowercase().compareTo(b.lowercase())
+            if (a[i] == b[i]) continue
+            val diff = a[i].lowercaseChar() - b[i].lowercaseChar()
+            if (diff != 0) return diff
+        }
+        return a.length.compareTo(b.length)
     }
 
     fun getCachedItem(itemId: String): BaseItemDto? = synchronized(lock) { items[itemKey(itemId)]?.item }
