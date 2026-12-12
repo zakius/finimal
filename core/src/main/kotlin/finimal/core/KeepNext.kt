@@ -30,8 +30,7 @@ fun keepNextWindow(episodes: List<EpisodeRef>, n: Int): List<String> {
 
 /** Auto-downloaded episodes to delete: played and outside the window. */
 fun keepNextDeletions(autoDownloaded: Set<String>, episodes: List<EpisodeRef>, window: List<String>): List<String> {
-    val toDelete = episodes.filter { episode ->
-        episode.id in autoDownloaded && episode.id !in window && episode.state?.played == true
+    return episodes.mapNotNull { episode ->
+        if (episode.state?.played == true && episode.id in autoDownloaded && episode.id !in window) episode.id else null
     }
-    return toDelete.map { it.id }
 }
