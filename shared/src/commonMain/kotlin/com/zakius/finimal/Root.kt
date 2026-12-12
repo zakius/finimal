@@ -402,9 +402,13 @@ fun startSubtitle(source: MediaSourceInfo, choice: SubtitleChoice?): MediaStream
 /** For a transcode: a picture subtitle (PGS, VobSub) in the chosen language to burn into the video, when no text one is in it. */
 fun burnInIndex(source: MediaSourceInfo, choice: SubtitleChoice?): Int? {
     if (choice !is SubtitleChoice.Language) return null
-    val subs = source.mediaStreams.orEmpty().filter { it.type == MediaStreamType.SUBTITLE && sameLanguage(it.language, choice.code) }
-    if (subs.any { it.isTextSubtitleStream }) return null
-    return subs.firstOrNull()?.index
+    var picture: Int? = null
+    for (stream in source.mediaStreams.orEmpty()) {
+        if (stream.type != MediaStreamType.SUBTITLE || !sameLanguage(stream.language, choice.code)) continue
+        if (stream.isTextSubtitleStream) return null
+        if (picture == null) picture = stream.index
+    }
+    return picture
 }
 
 class Chapter(val name: String, val startMs: Long)
