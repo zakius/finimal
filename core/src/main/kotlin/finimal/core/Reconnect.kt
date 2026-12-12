@@ -8,8 +8,7 @@ const val RECONNECT_WINDOW_MS = 60_000L
  */
 fun reconnectDelayMs(attempt: Int, firstFailureMs: Long, nowMs: Long): Long? {
     if (nowMs - firstFailureMs >= RECONNECT_WINDOW_MS) return null
-    val delays = longArrayOf(1_000, 2_000, 4_000, 8_000, 10_000)
-    return delays[minOf(attempt, 4)]
+    return if (attempt >= 4) 10_000L else 1_000L shl attempt
 }
 
 /**
