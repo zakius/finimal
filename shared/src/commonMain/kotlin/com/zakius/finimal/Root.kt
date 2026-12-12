@@ -408,9 +408,9 @@ class Chapter(val name: String, val startMs: Long)
 
 /** The file's chapters, from the server. A single chapter counts as no chapters at all. */
 fun chapters(item: BaseItemDto): List<Chapter> {
-    val all = item.chapters.orEmpty().map { Chapter(it.name.orEmpty(), it.startPositionTicks / TICKS_PER_MS) }
-    if (all.size > 1) return all
-    return emptyList()
+    val chapters = item.chapters.orEmpty()
+    if (chapters.size < 2) return emptyList()
+    return chapters.map { Chapter(it.name.orEmpty(), it.startPositionTicks / TICKS_PER_MS) }
 }
 
 /** Choices for the wireless audio delay; negative values are for audio that arrives early. */
