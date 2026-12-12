@@ -138,11 +138,12 @@ object AppCache {
 
         val trimmed = query.trim()
         if (trimmed.isNotEmpty()) {
-            val matches = filtered.filter { it.name?.contains(trimmed, ignoreCase = true) == true }
-            return matches.sortedWith(
-                compareByDescending<BaseItemDto> { it.name?.startsWith(trimmed, ignoreCase = true) == true }
-                    .thenBy { (it.sortName ?: it.name.orEmpty()).lowercase() }
-            )
+            val matches = filtered.filterTo(ArrayList()) {
+                it.name?.contains(trimmed, ignoreCase = true) == true
+            }
+            matches.sortWith(compareByDescending<BaseItemDto> { it.name?.startsWith(trimmed, ignoreCase = true) == true }
+                .then(byName))
+            return matches
         }
 
         return when (sort) {
