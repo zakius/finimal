@@ -130,22 +130,17 @@ object AppCache {
             best?.items
         } ?: return null
 
-        val filtered = if (unplayed) {
-            source.filter { it.localState().first?.played != true }
-        } else {
-            source
-        }
-
         val trimmed = query.trim()
         if (trimmed.isNotEmpty()) {
-            val matches = filtered.filterTo(ArrayList()) {
-                it.name?.contains(trimmed, ignoreCase = true) == true
+            val matches = source.filterTo(ArrayList()) {
+                it.name?.contains(trimmed, ignoreCase = true) == true && (!unplayed || it.localState().first?.played != true)
             }
             matches.sortWith(compareByDescending<BaseItemDto> { it.name?.startsWith(trimmed, ignoreCase = true) == true }
                 .then(byName))
             return matches
         }
 
+        val filtered = if (unplayed) source.filter { it.localState().first?.played != true } else source
         return when (sort) {
             Sort.NAME -> filtered.sortedWith(byName)
             Sort.ADDED -> {
