@@ -32,7 +32,7 @@ Local(t, u) == [t |-> t, d |-> t, by |-> u, idle |-> FALSE]
 VARIABLES
     clock,    \* Server.now(): server clock, Server.kt:128
     cur,      \* the logged-in account: prefs.userId and the api token
-    pending,  \* pending[u]: account u's PendingStore entry (App.pending, Platform.kt:116)
+    pending,  \* pending[u]: account u's PendingStore entry (App.pending, Platform.kt:138)
     latest,   \* ghost: newest t recorded for account u
     server,   \* server[u]: the server's UserData for account u
     ed,       \* the one startOver or setPlayed between its now() and its record
@@ -64,20 +64,20 @@ FlAcct == IF UsesOwner THEN fl.u ELSE cur
 ReportHoldsLock == rep.pc \in {"send", "confirm", "redate"}
 FlushHoldsLock == FlushLock /\ fl.pc = "send"
 
-\* recordOnDisk (Server.kt:447), one App.disk task: owner() and a put into its pending file
-\* (Server.kt:448-451), whichever change it holds.
+\* recordOnDisk (Server.kt:446), one App.disk task: owner() and a put into its pending file
+\* (Server.kt:447-450), whichever change it holds.
 Record(st) ==
     /\ pending' = [pending EXCEPT ![cur] = st]
     /\ latest' = [latest EXCEPT ![cur] = IF st.t > @ THEN st.t ELSE @]
 
-\* PendingStore.confirm and confirmAll (PendingStore.kt:58, :77): remove the entry only if it is still that state.
+\* PendingStore.confirm and confirmAll (PendingStore.kt:57, :76): remove the entry only if it is still that state.
 Confirm(p, u, st) == IF p[u] = st THEN [p EXCEPT ![u] = None] ELSE p
 
 \* shouldPush (PlayState.kt:51): newer LastPlayedDate wins; a server state without a date never wins.
 ShouldPush(local, view) == view.d = 0 \/ local.d >= view.d   \* PlayState.kt:52, :54
 
 -----------------------------------------------------------------------------
-\* startOver (Server.kt:504) and setPlayed (Server.kt:519) read now() inside the App.disk task
+\* startOver (Server.kt:503) and setPlayed (Server.kt:518) read now() inside the App.disk task
 \* that records the change (record, recordAll: Server.kt:467, :480). No report follows.
 \* Without StampOnDisk, now() is read on the caller's thread before the hop (EditStamp, then EditRecord).
 EditStamp ==
@@ -174,11 +174,11 @@ IdleStop ==
 
 -----------------------------------------------------------------------------
 \* runFlush under `flushing`: owner() and its pending file, read on App.disk (Server.kt:569-576).
-\* The hasPendingWork fast path and the recordVersion coalescing (Server.kt:546-565) only decide
+\* The hasPendingWork fast path and the recordVersion coalescing (Server.kt:545-565) only decide
 \* whether a caller starts one; a flush may start whenever an entry is pending.
 FlushSnapshot ==
     /\ fl.pc = "idle"
-    /\ pending[cur] # None                                \* Server.kt:576
+    /\ pending[cur] # None                                \* Server.kt:570, :576
     /\ fl' = [pc |-> "fetch", snap |-> pending[cur], view |-> None, u |-> cur]
     /\ UNCHANGED <<clock, cur, pending, latest, server, ed, rep>>
 

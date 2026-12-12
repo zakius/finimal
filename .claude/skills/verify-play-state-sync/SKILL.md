@@ -71,13 +71,13 @@ The content the model was last confirmed against is in `covered.sha256` (written
 
 | Model | Code |
 | --- | --- |
-| `pending`, `Confirm` | `core/src/main/kotlin/finimal/core/PendingStore.kt`: `put`, `putAll`, `get`, `all`, `confirm` and `confirmAll` (lines 59, 70: remove only if still equal) |
+| `pending`, `Confirm` | `core/src/main/kotlin/finimal/core/PendingStore.kt`: `put`, `putAll`, `get`, `all`, `confirm` and `confirmAll` (lines 57, 76: remove only if still equal) |
 | `ShouldPush` | `core/src/main/kotlin/finimal/core/PlayState.kt`: `shouldPush` (lines 52-56) |
-| `Record`, `EditStamp`, `EditRecord` | `shared/src/commonMain/kotlin/com/zakius/finimal/Server.kt`: `recordOnDisk` (447), `record` (464), `recordAll` (477), `startOver` (504), `setPlayed` (519), `owner` (103), `now` (128) |
-| `ReportStamp`, `ReportRecord`, `ReportCheck`, `ReportSend`, `ReportConfirm`, `ReportRedate` | `Server.kt`: `reportProgress` (357-370), `report` (372-390), `reportStop` (392-434), `confirm` (510), `itemLock` (130-131); `PendingStore.kt`: `replace` (65-70) |
+| `Record`, `EditStamp`, `EditRecord` | `shared/src/commonMain/kotlin/com/zakius/finimal/Server.kt`: `recordOnDisk` (446), `record` (463), `recordAll` (476), `startOver` (503), `setPlayed` (518), `owner` (103), `now` (128) |
+| `ReportStamp`, `ReportRecord`, `ReportCheck`, `ReportSend`, `ReportConfirm`, `ReportRedate` | `Server.kt`: `reportProgress` (357-370), `report` (372-390), `reportStop` (392-434), `confirm` (509), `itemLock` (130-131); `PendingStore.kt`: `replace` (65-69) |
 | `IdleStop` | `Server.kt`: `reportStop` with `idle` (406-410, its failed stop at 422-425); `PlayState.kt`: `idleStop` (62-65) |
-| `FlushSnapshot`, `FlushFetch`, `FlushCheck`, `FlushSend`, `FlushConfirm` | `Server.kt`: `flush` (545-567: the `hasPendingWork` fast path and `recordVersion` coalescing), `runFlush` (569-645), `userData` (273), the `flushing` Mutex (647) |
-| `Switch`, `cur` | `Server.kt`: `switchTo` (181-189), `login` and `logout` (under `synchronized(App)`); `shared/src/commonMain/kotlin/com/zakius/finimal/Platform.kt`: `App.pending` (116-133), `pendingLoadedEmpty` (136), `App.disk` (150) |
+| `FlushSnapshot`, `FlushFetch`, `FlushCheck`, `FlushSend`, `FlushConfirm` | `Server.kt`: `flush` (544-566: the `hasPendingWork` fast path and `recordVersion` coalescing), `runFlush` (568-645), `userData` (273), the `flushing` Mutex (647) |
+| `Switch`, `cur` | `Server.kt`: `switchTo` (181-189), `login` and `logout` (under `synchronized(App)`); `shared/src/commonMain/kotlin/com/zakius/finimal/Platform.kt`: `App.pending` (138-155), `pendingLoadedEmpty` (158), `App.disk` (172) |
 | `StampOnDisk` | `record` and `recordAll` (467, 480) build the state inside their `App.disk` task, and `reportStop` (413-414) reads `now()` in its own, so a change recorded later always has the later date. FALSE: `reportProgress`, `startOver` and `setPlayed` read `now()` before the hop. |
 | `RedateNewer` | `report` (381-387): once the request returns, still under `itemLock`, a change recorded since the check is dated `now() + CLOCK_NOISE_MS` on `App.disk`. FALSE: it keeps its date, older than the report's arrival date. |
 | `UsesOwner` | `Owner` (`Server.kt` 99) in every report, flush and confirm (7639821). FALSE: `api`, `userId` and `App.pending` as they are at each step. |
