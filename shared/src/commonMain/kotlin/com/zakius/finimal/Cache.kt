@@ -153,10 +153,7 @@ object AppCache {
             }
             Sort.RELEASED -> {
                 if (filtered.isNotEmpty() && filtered.all { it.premiereDate == null && it.productionYear == null }) return null
-                filtered.sortedWith(
-                    compareByDescending<BaseItemDto> { it.premiereDate?.toString() ?: it.productionYear?.toString().orEmpty() }
-                        .thenBy { (it.sortName ?: it.name.orEmpty()).lowercase() }
-                )
+                filtered.sortedWith(byRelease.then(byName))
             }
         }
     }
@@ -174,6 +171,19 @@ object AppCache {
             if (diff != 0) return diff
         }
         return a.length.compareTo(b.length)
+    }
+
+    private val byRelease = Comparator<BaseItemDto> { a, b ->
+        val left = a.premiereDate
+        val right = b.premiereDate
+        // Four-digit ISO dates have the same ordering as their timestamps.
+        if (left != null && right != null && left.year in 0..9999 && right.year in 0..9999) {
+            right.compareTo(left)
+        } else {
+            val first = a.premiereDate?.toString() ?: a.productionYear?.toString().orEmpty()
+            val second = b.premiereDate?.toString() ?: b.productionYear?.toString().orEmpty()
+            second.compareTo(first)
+        }
     }
 
     fun getCachedItem(itemId: String): BaseItemDto? = synchronized(lock) { items[itemKey(itemId)]?.item }
