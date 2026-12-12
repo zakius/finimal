@@ -149,13 +149,13 @@ class Prefs(private val p: KeyValueStore) {
     fun setKeepNext(seriesId: String, n: Int) = p.edit { put(u("keepNext.$seriesId"), n) }
     fun keepNextSeries(): Map<String, Int> {
         val prefix = u("keepNext.")
-        return p.keys()
-            .filter { key -> key.startsWith(prefix) }
-            .associate { key ->
-                val seriesId = key.removePrefix(prefix)
-                seriesId to keepNext(seriesId)
-            }
-            .filterValues { n -> n > 0 }
+        val series = mutableMapOf<String, Int>()
+        for (key in p.keys()) {
+            if (!key.startsWith(prefix)) continue
+            val count = (p[key] as Number?)?.toInt() ?: continue
+            if (count > 0) series[key.substring(prefix.length)] = count
+        }
+        return series
     }
 
     /** Per-series track choice. Subtitles are stored as a language code, or "" for off. */
