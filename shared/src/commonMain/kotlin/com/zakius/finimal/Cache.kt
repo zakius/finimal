@@ -149,10 +149,7 @@ object AppCache {
             Sort.NAME -> filtered.sortedWith(byName)
             Sort.ADDED -> {
                 if (filtered.isNotEmpty() && filtered.all { it.dateCreated == null }) return null
-                filtered.sortedWith(
-                    compareByDescending<BaseItemDto> { it.dateCreated }
-                        .thenBy { (it.sortName ?: it.name.orEmpty()).lowercase() }
-                )
+                filtered.sortedWith(compareByDescending<BaseItemDto> { it.dateCreated }.then(byName))
             }
             Sort.RELEASED -> {
                 if (filtered.isNotEmpty() && filtered.all { it.premiereDate == null && it.productionYear == null }) return null
