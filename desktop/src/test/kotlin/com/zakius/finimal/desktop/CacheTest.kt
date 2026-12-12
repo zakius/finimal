@@ -74,4 +74,18 @@ class CacheTest {
         AppCache.clear()
         assertNull(AppCache.deriveLibraryList(base, user, libId, Sort.ADDED, unplayed = false, query = ""))
     }
+
+    @Test fun cachedOrderingMatchesLowercaseAndIsoKeys() {
+        val date = LocalDateTime.of(2024, 1, 1, 0, 0)
+        val items = listOf("Z", "_", "a", "A", "AΣ", "aς", "İstanbul", "i", "Ａ", "Alpha").mapIndexed { i, name ->
+            movie(name, released = if (i % 3 == 0) null else date.plusNanos(i.toLong()))
+                .copy(productionYear = if (i % 2 == 0) 2024 else null)
+        }
+        AppCache.putList(listOf("base", "user", "lib", Sort.NAME, false, ""), items, true, 0)
+        fun sorted(sort: Sort) = AppCache.deriveLibraryList("base", "user", "lib", sort, false, "")
+        val byName = compareBy<BaseItemDto> { it.sortName!!.lowercase() }
+        val byDate = compareByDescending<BaseItemDto> { it.premiereDate?.toString() ?: it.productionYear?.toString().orEmpty() }
+        assertEquals(items.sortedWith(byName), sorted(Sort.NAME))
+        assertEquals(items.sortedWith(byDate.then(byName)), sorted(Sort.RELEASED))
+    }
 }
