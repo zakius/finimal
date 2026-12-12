@@ -17,7 +17,7 @@ kotlin {
     android {
         namespace = "com.zakius.finimal.shared"
         compileSdk = 37
-        minSdk = 26
+        minSdk = 29
         compilerOptions { jvmTarget = JvmTarget.JVM_21 }
     }
     jvm("desktop") { compilerOptions { jvmTarget = JvmTarget.JVM_21 } }

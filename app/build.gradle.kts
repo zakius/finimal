@@ -11,7 +11,7 @@ android {
 
     defaultConfig {
         applicationId = "com.zakius.finimal"
-        minSdk = 26
+        minSdk = 29
         targetSdk = 36
         versionCode = providers.gradleProperty("finimal.versionCode").get().toInt()
         versionName = providers.gradleProperty("finimal.versionName").get()
