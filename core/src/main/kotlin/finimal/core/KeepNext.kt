@@ -8,15 +8,23 @@ data class EpisodeRef(val id: String, val state: PlayState?)
  * With nothing played, the window is the first [n] episodes.
  */
 fun keepNextWindow(episodes: List<EpisodeRef>, n: Int): List<String> {
-    val everPlayed = episodes.withIndex().filter { indexed -> indexed.value.state?.lastPlayedMs != null }
-    // Ties go to the later episode, because marking a season played on the server gives every episode the same date.
-    val anchor = everPlayed.maxWithOrNull(
-        compareBy({ indexed -> indexed.value.state!!.lastPlayedMs!! }, { indexed -> indexed.index }),
-    )
-    if (anchor == null) return episodes.take(n).map { it.id }
-    val window = mutableListOf<String>()
-    if (!anchor.value.state!!.played) window += anchor.value.id
-    for (episode in episodes.drop(anchor.index + 1).take(n)) window += episode.id
+    require(n >= 0)
+    var anchor = -1
+    var latest = Long.MIN_VALUE
+    // A bulk mark can give every episode the same date. The last one wins.
+    for ((index, episode) in episodes.withIndex()) {
+        val date = episode.state?.lastPlayedMs ?: continue
+        if (date >= latest) {
+            latest = date
+            anchor = index
+        }
+    }
+    val start = anchor + 1
+    val count = minOf(n, episodes.size - start)
+    val unfinished = anchor >= 0 && episodes[anchor].state?.played == false
+    val window = ArrayList<String>(count + if (unfinished) 1 else 0)
+    if (unfinished) window.add(episodes[anchor].id)
+    for (i in start until start + count) window.add(episodes[i].id)
     return window
 }
 
