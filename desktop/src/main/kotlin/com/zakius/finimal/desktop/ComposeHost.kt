@@ -52,8 +52,11 @@ import com.zakius.finimal.Screen
 import com.zakius.finimal.Theme
 import com.zakius.finimal.Toasts
 import finimal.core.catching
+import java.awt.CardLayout
 import java.io.File
+import javax.swing.JComponent
 import javax.swing.JFrame
+import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -97,10 +100,33 @@ internal object ComposeHost {
         }
     }
 
+    /** EDT only: the empty panel [prepare] attached, until [mount] takes it. */
+    private var prepared: ComposePanel? = null
+
+    /**
+     * Puts [fast], the frame's content pane, in a card layout with an empty ComposePanel as the hidden card. Attaching the
+     * panel creates its GL context and Compose scene (about 100 ms on the UI thread) while the window waits for the first
+     * click, instead of on it. [mount] then shows that card. The panel must stay in this container: removing it runs
+     * removeNotify, which destroys the GL context.
+     */
+    fun prepare(frame: JFrame, fast: JComponent) {
+        val cards = JPanel(CardLayout())
+        cards.background = frame.background
+        cards.add(fast, "fast")
+        val panel = ComposePanel()
+        cards.add(panel, "compose")
+        frame.contentPane = cards
+        frame.validate()
+        fast.requestFocusInWindow()
+        prepared = panel
+    }
+
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     fun mount(frame: JFrame, control: WindowControl, initialStack: List<Screen>?): () -> Unit {
         registerImageLoader()
-        val panel = ComposePanel()
+        val ready = prepared
+        prepared = null
+        val panel = ready ?: ComposePanel()
         panel.setContent {
             Theme {
                 CompositionLocalProvider(LocalWindow provides control) {
@@ -115,7 +141,13 @@ internal object ComposeHost {
                 }
             }
         }
-        frame.contentPane = panel
+        val cards = ready?.parent as JPanel?
+        if (cards != null) {
+            (cards.layout as CardLayout).show(cards, "compose")
+            for (c in cards.components) if (c !== panel) cards.remove(c)
+        } else {
+            frame.contentPane = panel
+        }
         frame.revalidate()
         frame.repaint()
         SwingUtilities.invokeLater { panel.requestFocusInWindow() }
