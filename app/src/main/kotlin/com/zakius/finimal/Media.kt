@@ -44,9 +44,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.Call
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.MediaStream
@@ -204,8 +206,30 @@ object Media : Downloads {
      * ffmpeg has written the segment.
      */
     fun playerFactory(): DefaultDataSource.Factory {
-        val client = http.newBuilder().readTimeout(30, TimeUnit.SECONDS).build()
+        val client = http.newBuilder().readTimeout(30, TimeUnit.SECONDS).addInterceptor(::hangUpProxyOnClose).build()
         return DefaultDataSource.Factory(ctx, OkHttpDataSource.Factory(client))
+    }
+
+    /**
+     * When the player closes a response it hasn't read to the end, OkHttp reads on for up to 100 ms to keep the
+     * connection for reuse. [proxy] sends the rest of the file and closes every connection, so hang up at once instead.
+     * Opening a Matroska file stops reading twice (after the header and after the index), each a 100 ms wait before.
+     */
+    private fun hangUpProxyOnClose(chain: Interceptor.Chain): Response {
+        val response = chain.proceed(chain.request())
+        // The proxy's address (ScratchServer); the player reaches nothing else on loopback.
+        if (chain.request().url.host != "127.0.0.1") return response
+        val body = response.body
+        val call = chain.call()
+        return response.newBuilder().body(object : ResponseBody() {
+            override fun contentType() = body.contentType()
+            override fun contentLength() = body.contentLength()
+            override fun source() = body.source()
+            override fun close() {
+                call.cancel()
+                body.close()
+            }
+        }).build()
     }
 
     /** The file length reported by the server, or -1 until it is known. */
