@@ -6,6 +6,7 @@ import android.content.Context
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
@@ -85,6 +86,8 @@ object AudioDelay {
                 .setEventHandler(eventHandler)
                 .setEventListener(eventListener)
                 .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY)
+            // The decoder still decodes the frames before a seek target, but needn't hand them out to be dropped.
+            if (Build.VERSION.SDK_INT >= 34) builder.experimentalSetEnableMediaCodecBufferDecodeOnlyFlag(true)
             out[out.indexOfFirst { it is MediaCodecVideoRenderer }] = SeekVideoRenderer(builder)
         }
 
