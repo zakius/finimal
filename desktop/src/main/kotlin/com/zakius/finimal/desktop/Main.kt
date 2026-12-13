@@ -186,7 +186,7 @@ fun main(args: Array<String>) {
                     catching { refreshWindowsDarkPref() }
                 }
                 // Warm Coil, Skiko, FontMgr, and finally libmpv sequentially so glibc/Win32 loader locks never contend.
-                ComposeHost.warmInBackground()
+                ComposeHost.warmInBackground(effectiveScale.toFloat())
                 Mpv.warmLibrary()
             }
         }

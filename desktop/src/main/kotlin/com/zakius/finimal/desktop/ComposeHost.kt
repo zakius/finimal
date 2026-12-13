@@ -1,11 +1,22 @@
 package com.zakius.finimal.desktop
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -15,12 +26,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposePanel
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import coil3.compose.AsyncImage
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
@@ -29,6 +45,8 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.serviceLoaderEnabled
 import com.zakius.finimal.App
+import com.zakius.finimal.AppIcons
+import com.zakius.finimal.GlyphIcon
 import com.zakius.finimal.Root
 import com.zakius.finimal.Screen
 import com.zakius.finimal.Theme
@@ -60,11 +78,23 @@ internal object ComposeHost {
         SingletonImageLoader.setSafe(::imageLoader)
     }
 
-    /** Pre-warms Coil, Skiko native library, and FontMgr on a background thread after the fast first frame paints. */
-    fun warmInBackground() {
+    /**
+     * Pre-warms Coil, Skiko native library, and FontMgr on a background thread after the fast first frame paints, then
+     * renders one off-screen frame of the widgets the first screens use. That frame loads and links the Compose, Material3
+     * and Coil classes and looks up the fonts, which otherwise took about 250 ms of the first click on the UI thread.
+     */
+    fun warmInBackground(density: Float) {
         registerImageLoader()
         catching { SkikoLibrary.load() }
         catching { FontMgr.default }
+        catching {
+            val scene = ImageComposeScene(640, 400, Density(density)) { WarmFrame() }
+            try {
+                scene.render().close()
+            } finally {
+                scene.close()
+            }
+        }
     }
 
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
@@ -153,6 +183,34 @@ internal object ComposeHost {
     } catch (e: Throwable) {
         println("player failed: $e")
         1
+    }
+}
+
+/** What a library screen draws, with placeholder content: no server, account or navigation state. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WarmFrame() {
+    Theme {
+        Column {
+            TopAppBar(
+                title = { Text("Movies") },
+                navigationIcon = { IconButton({}) { GlyphIcon(AppIcons.ARROW_BACK, "Back") } },
+                actions = { IconButton({}) { GlyphIcon(AppIcons.SEARCH, "Search") } },
+            )
+            Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(true, {}, { Text("Name") })
+                FilterChip(false, {}, { Text("Unplayed") })
+            }
+            LazyVerticalGrid(GridCells.Adaptive(140.dp), Modifier.fillMaxSize().padding(8.dp)) {
+                items(8) { i ->
+                    Column {
+                        AsyncImage(null, null, Modifier.fillMaxWidth().aspectRatio(2f / 3).background(Color.DarkGray))
+                        Text("Title $i (1999)", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text("1999 · 2m", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
     }
 }
 
