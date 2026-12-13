@@ -217,7 +217,7 @@ object Media : Downloads {
      */
     private fun hangUpProxyOnClose(chain: Interceptor.Chain): Response {
         val response = chain.proceed(chain.request())
-        // The proxy's address (ScratchServer); the player reaches nothing else on loopback.
+        // The proxy's address (ScratchServer). A server behind a loopback port forward only loses connection reuse.
         if (chain.request().url.host != "127.0.0.1") return response
         val body = response.body
         val call = chain.call()
