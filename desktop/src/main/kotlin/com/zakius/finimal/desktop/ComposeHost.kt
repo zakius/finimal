@@ -110,10 +110,11 @@ internal object ComposeHost {
      * removeNotify, which destroys the GL context.
      */
     fun prepare(frame: JFrame, fast: JComponent) {
+        // Before anything moves: adding [fast] to the cards takes it out of the window.
+        val panel = ComposePanel()
         val cards = JPanel(CardLayout())
         cards.background = frame.background
         cards.add(fast, "fast")
-        val panel = ComposePanel()
         cards.add(panel, "compose")
         frame.contentPane = cards
         frame.validate()
