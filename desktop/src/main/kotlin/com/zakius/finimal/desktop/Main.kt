@@ -125,6 +125,7 @@ fun main(args: Array<String>) {
         var fastAccounts: AccountsFastPanel? = null
         var disposeCompose: (() -> Unit)? = null
         var composeMounted = false
+        var composePrepared = false
         var postPaintStarted = false
 
         fun disposeFastPanels() {
@@ -187,6 +188,16 @@ fun main(args: Array<String>) {
                 }
                 // Warm Coil, Skiko, FontMgr, and finally libmpv sequentially so glibc/Win32 loader locks never contend.
                 ComposeHost.warmInBackground(effectiveScale.toFloat())
+                // Only measured on Linux (X11/XWayland); elsewhere the first click still attaches the panel.
+                if (isLinux) catching {
+                    SwingUtilities.invokeAndWait {
+                        val fast = fastLibraries
+                        if (!composeMounted && fast != null && frame.contentPane === fast) {
+                            ComposeHost.prepare(frame, fast)
+                            composePrepared = true
+                        }
+                    }
+                }
                 Mpv.warmLibrary()
             }
         }
@@ -269,7 +280,10 @@ fun main(args: Array<String>) {
                 disposeCompose?.invoke()
                 control.dispose()
                 frame.dispose()
-                if (composeMounted) {
+                // Once a ComposePanel has made a GL context, exiting here deadlocks now and then: libGLX's exit handler
+                // waits for the X display lock, which the toolkit thread holds while it reports an error about the
+                // window just disposed. Exiting a moment later from another thread lets the toolkit settle first.
+                if (composeMounted || composePrepared) {
                     thread(name = "desktop-shutdown", isDaemon = false) {
                         catching { Thread.sleep(250) }
                         exitProcess(0)
