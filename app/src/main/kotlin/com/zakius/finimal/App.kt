@@ -7,6 +7,7 @@ import android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.os.Build
+import android.system.Os
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -47,6 +48,9 @@ class AndroidApp : Application(), Platform, SingletonImageLoader.Factory, Config
         instance = this
         appContext = this
         App.platform = this
+        // libass's fontconfig indexes every system font (about 200 files) for each new player, unless it can keep a
+        // cache: its built-in cache path is one from the library's build machine, and the other is $XDG_CACHE_HOME.
+        Os.setenv("XDG_CACHE_HOME", cacheDir.path, true)
         Media.attach(this)
         thread(name = "warm-up") {
             // Load ICU's locale-key data now; otherwise the first line break loads it during the first frame (10 ms).
