@@ -23,6 +23,8 @@ with a missing class or method. Re-trace after changes:
    `FAKE_BUS=screensaver` and a playback, and with `launch --logged-out` and a login. Each run merges into `config/`.
 3. Run `finimal-verify build` again, so verification uses the JVM command line.
 
+`startup-bench.sh` compares start, first click, navigation latency, CPU and memory with the rpm build.
+
 `fake-bus.py` stands in for the desktop portal and org.freedesktop.ScreenSaver, so the D-Bus inhibit is traced too.
 
 ## What doesn't come from the trace
