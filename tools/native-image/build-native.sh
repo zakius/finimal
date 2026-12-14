@@ -9,12 +9,14 @@ V="$repo/.claude/skills/verify-finimal/finimal-verify"
 cp=$(sed -n '/^-cp$/{n;p}' "$repo/desktop/build/verify-run-command.txt")
 out="$repo/desktop/build/native"
 rm -rf "$out"; mkdir -p "$out/image" "$out/finimal-native/lib" "$out/finimal-native/resources"
+# Locale data only for English and Polish (44 MB less than all): track language names and number formats follow the
+# system language only for the locales included.
 docker build -q -t finimal-graal:local "$here" >/dev/null
 docker run --rm --name "finimal-native-build-$$" -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$repo:$repo" -v "$HOME/.gradle/caches:$HOME/.gradle/caches:ro" \
   finimal-graal:local bash -c '
     native-image -J-Xmx20g --no-fallback -march=x86-64-v3 --enable-native-access=ALL-UNNAMED \
-      -H:ConfigurationFileDirectories="$1/config,$1/extra" -H:+IncludeAllLocales \
+      -H:ConfigurationFileDirectories="$1/config,$1/extra" -H:IncludeLocales=en,pl \
       -cp "$2" com.zakius.finimal.desktop.MainKt -o "$3/image/finimal" &&
     cp /opt/graalvm/lib/libjawt.so "$3/finimal-native/lib/"' _ "$here" "$cp" "$out"
 app="$out/finimal-native"
