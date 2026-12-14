@@ -30,4 +30,3 @@ Preconditions:
 - The right-click also works on the title under the poster, which is where OCR finds the text.
 - While the menu is open, it covers the title, so `$V text` no longer shows `Subs Test`.
 - A check mark alone is not proof: the app keeps play state locally. Read the server flag.
-- Until #40 is fixed, the change reaches the server only after `$V restart`, so the server read after **Mark unplayed** still prints `true`.

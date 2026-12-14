@@ -1624,7 +1624,8 @@ private fun ItemMenu(
     onChanged: () -> Unit,
 ) {
     val id = remember(item.id) { item.id.toString() }
-    val scope = rememberCoroutineScope()
+    // Every action closes the menu first, which disposes a scope remembered here and cancels the action with it.
+    val scope = App.platform.scope
     DropdownMenu(true, onDismiss) {
         if (onStartOver != null) {
             DropdownMenuItem({ Text("Start over") }, {
