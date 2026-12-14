@@ -91,14 +91,27 @@ internal object ComposeHost {
         catching { SkikoLibrary.load() }
         catching { FontMgr.default }
         catching {
-            val scene = ImageComposeScene(640, 400, Density(density)) { WarmFrame() }
-            try {
-                scene.render().close()
-            } finally {
-                scene.close()
+            synchronized(warmFrame) {
+                if (mounting) return@catching
+                val scene = ImageComposeScene(640, 400, Density(density)) { WarmFrame() }
+                try {
+                    scene.render().close()
+                } finally {
+                    scene.close()
+                }
             }
         }
     }
+
+    /**
+     * Held while the warm-up frame exists. Compose UI keeps global caches without locks (NodeKind's class map), so a scene
+     * built on the EDT at the same time corrupts them: a click during the warm-up threw in composition and froze the UI.
+     * Once [mount] has started, the warm-up frame is skipped.
+     */
+    private val warmFrame = Any()
+
+    @Volatile
+    private var mounting = false
 
     /** EDT only: the empty panel [prepare] attached, until [mount] takes it. */
     private var prepared: ComposePanel? = null
@@ -124,6 +137,9 @@ internal object ComposeHost {
 
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     fun mount(frame: JFrame, control: WindowControl, initialStack: List<Screen>?): () -> Unit {
+        // A click during the warm-up frame waits for it (see [warmFrame]); the click would spend that time loading the same classes.
+        mounting = true
+        synchronized(warmFrame) {}
         registerImageLoader()
         val ready = prepared
         prepared = null
