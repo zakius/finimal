@@ -106,6 +106,7 @@ fun main(args: Array<String>) {
     }
 
     SwingUtilities.invokeLater {
+        if (isLinux) nameNativeImageWindowClass()
         prefsDone.await()
         val restored = WindowControl.restoreBounds()
         if (isLinux && cachedDark == null) themeDone.await(100, TimeUnit.MILLISECONDS)
@@ -300,6 +301,21 @@ fun main(args: Array<String>) {
             else -> showFastLogin(initial = true)
         }
         frame.isVisible = true
+    }
+}
+
+/**
+ * AWT names the X11 window class after the bottom frame of the stack that creates the toolkit: MainKt.main on a JVM,
+ * which the desktop entries' StartupWMClass matches. A native image calls main through a generated method handle class
+ * whose name changes between builds, so give the window the JVM's name. Needs the toolkit to exist and no window yet.
+ */
+private fun nameNativeImageWindowClass() {
+    if (System.getProperty("org.graalvm.nativeimage.imagecode") == null) return
+    // The native-image build opens sun.awt.X11 (tools/native-image/build-native.sh).
+    catching {
+        val field = Toolkit.getDefaultToolkit().javaClass.getDeclaredField("awtAppClassName")
+        field.isAccessible = true
+        field.set(null, "com-zakius-finimal-desktop-MainKt")
     }
 }
 

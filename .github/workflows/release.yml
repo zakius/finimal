@@ -220,6 +220,34 @@ jobs:
             dist/finimal_*_amd64.deb
             dist/finimal-*.rpm
 
+  # The optional native build (tools/native-image), smoke-tested in clean Ubuntu and Fedora containers. Its config comes
+  # from traces of the main paths; a code change on a path outside them can break it, which the smoke test may not see.
+  linux-native:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5
+      - run: tools/native-image/build-native.sh
+      - name: Smoke test on Ubuntu 26.04 and Fedora
+        timeout-minutes: 10
+        run: |
+          mkdir smoke && tar -C smoke -xJf dist/finimal-*-linux-x64-native.tar.xz
+          run() { docker run -d --init --name "$1" -e DEBIAN_FRONTEND=noninteractive -v "$PWD/smoke:/app:ro" -v "$PWD/tools/native-image/smoke.sh:/smoke.sh:ro" "$2" bash -c "$3 && /smoke.sh /app/finimal-native"; }
+          run ubuntu ubuntu:26.04 'apt-get update -q > /dev/null && apt-get install -y -q --no-install-recommends libmpv2 xvfb x11-utils > /dev/null'
+          run fedora fedora:latest 'dnf -q -y install mpv-libs xorg-x11-server-Xvfb xwininfo > /dev/null'
+          rc=0
+          for c in ubuntu fedora; do echo "== $c"; docker logs -f "$c"; [ "$(docker wait "$c")" = 0 ] || rc=1; done
+          exit $rc
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-native
+          path: dist/finimal-*-linux-x64-native.tar.xz
+
   # Two Windows builds, each as an MSI and a portable zip. The full build bundles its Java runtime and libmpv-2.dll
   # (Windows has no system libmpv); the small one finds or downloads both (tools/windows-packages.sh).
   windows:
@@ -319,7 +347,7 @@ jobs:
           path: windows-screen.png
 
   publish:
-    needs: [app, test, flatpak, linux-packages, windows]
+    needs: [app, test, flatpak, linux-packages, linux-native, windows]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -346,6 +374,10 @@ jobs:
           path: dist
       - uses: actions/download-artifact@v8
         with:
+          name: linux-native
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
           name: desktop-mapping
           path: dist
       - run: mv dist/finimal-x86_64.flatpak "dist/finimal-${GITHUB_REF_NAME#v}-x86_64.flatpak"
@@ -355,7 +387,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           git log -1 --format=%b --fixed-strings --grep "Release ${GITHUB_REF_NAME#v}" | grep -v '^Co-Authored-By' > "$RUNNER_TEMP/notes.md"
-          gh release create "$GITHUB_REF_NAME" dist/finimal-*.apk dist/finimal-*.flatpak dist/finimal_*.deb dist/finimal-*.rpm dist/finimal-*.msi dist/finimal-*-windows-x64*.zip dist/finimal-*-desktop-mapping.txt --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
+          gh release create "$GITHUB_REF_NAME" dist/finimal-*.apk dist/finimal-*.flatpak dist/finimal_*.deb dist/finimal-*.rpm dist/finimal-*.msi dist/finimal-*-windows-x64*.zip dist/finimal-*-linux-x64-native.tar.xz dist/finimal-*-desktop-mapping.txt --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
       - name: Update repo.zakius.xyz
         env:
           GH_TOKEN: ${{ secrets.REPO_DISPATCH_TOKEN }}

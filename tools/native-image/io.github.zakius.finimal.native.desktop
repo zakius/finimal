@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=finimal (native)
+Comment=Jellyfin client for movies and TV, native build
+Exec=@APPDIR@/finimal.sh
+Icon=io.github.zakius.finimal
+Categories=AudioVideo;Video;Player;
+# The same window class as the regular build: Main.kt sets it in the native image.
+StartupWMClass=com-zakius-finimal-desktop-MainKt
