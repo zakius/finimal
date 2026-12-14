@@ -335,6 +335,14 @@
    "allDeclaredFields": true,
    "allDeclaredMethods": true,
    "allDeclaredConstructors": true
+  },
+  {
+   "type": "sun.awt.X11.XToolkit",
+   "fields": [
+    {
+     "name": "awtAppClassName"
+    }
+   ]
   }
  ]
 }
