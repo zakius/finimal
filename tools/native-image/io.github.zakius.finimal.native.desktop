@@ -1,10 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=finimal (native)
-Comment=GraalVM native-image test build of finimal; shares its settings with the regular finimal
-Exec=/home/zakius/.local/opt/finimal-native/finimal.sh
+Comment=Jellyfin client for movies and TV, native build
+Exec=@APPDIR@/finimal.sh
 Icon=io.github.zakius.finimal
 Categories=AudioVideo;Video;Player;
-# AWT names the window after the bottom frame of its startup stack, which in this native image is a generated lambda
-# class, fixed for this binary.
-StartupWMClass=java-lang-invoke-LambdaForm$DMH/sa346b79c
+# The same window class as the regular build: Main.kt sets it in the native image.
+StartupWMClass=com-zakius-finimal-desktop-MainKt
