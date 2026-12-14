@@ -5,4 +5,7 @@ Comment=Jellyfin client for movies and TV
 Exec=finimal
 Icon=io.github.zakius.finimal
 Categories=AudioVideo;Video;Player;
-StartupWMClass=finimal
+# Java names the window class after the main class (mainClass in desktop/build.gradle.kts, dots as dashes).
+# When this differs, Plasma never matches the window to the launch and shows a second, placeholder taskbar button
+# until the launch times out.
+StartupWMClass=com-zakius-finimal-desktop-MainKt
