@@ -20,7 +20,7 @@ Preconditions:
 - Launched as `test`. Libraries screen shown.
 - Read the start state: `$V api /Users/<USER_ID>/Items/54f15171b8f4c52c08819d2f3d376614 | jq .UserData.Played`. The menu shows the opposite action of that value.
 
-- **Open the library.** Run `$V click Movies` and `$V wait "Subs Test"`. The grid shows three posters. Played ones have a check mark at the top right.
+- **Open the library.** Run `$V click Movies` and `$V wait "Subs Test"`. The grid shows four posters. Played ones have a check mark at the top right.
 - **Open the menu.** Run `$V rclick "Subs Test"` and `$V wait "Mark unplayed"` (or `"Mark played"`). The menu lists `Start over` and the mark action. Run `$V shot mark-played-menu`.
 - **Mark unplayed.** Run `$V click "Mark unplayed"`, then `$V shot mark-played-after-unplayed`. The check mark on `Subs Test (2022)` is gone. `$V api …/Items/54f15171b8f4c52c08819d2f3d376614 | jq .UserData.Played` prints `false`.
 - **Mark played.** Run `$V rclick "Subs Test"`, `$V click "Mark played"`, and `$V shot mark-played-after-played`. The check mark is back, and the server prints `true`. This step also restores the shared server's state.
@@ -30,3 +30,4 @@ Preconditions:
 - The right-click also works on the title under the poster, which is where OCR finds the text.
 - While the menu is open, it covers the title, so `$V text` no longer shows `Subs Test`.
 - A check mark alone is not proof: the app keeps play state locally. Read the server flag.
+- Until #40 is fixed, the change reaches the server only after `$V restart`, so the server read after **Mark unplayed** still prints `true`.

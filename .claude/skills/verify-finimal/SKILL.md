@@ -15,7 +15,8 @@ V=.claude/skills/verify-finimal/finimal-verify   # from the repo root
 
 - JDK: `~/toolchain/jdk-21.0.12+8` (no `java` on PATH). The helper sets `JAVA_HOME`, and `ANDROID_HOME=~/Android/Sdk` when the checkout has no `local.properties` (Gradle configures `:shared`'s Android target even for the desktop).
 - `Xvfb`, `xdotool`, ImageMagick (`import`, `convert`), `curl`, `jq`, system `libmpv.so.2`, and `tesseract` for OCR. Without tesseract, `launch` starts the app but can't confirm it is ready, and `text`, `wait` and `click` refuse to run: drive with `xy` and `key`, and judge `shot` images by eye.
-- Test server: Docker container `plainfin-test-jellyfin` at `http://localhost:8097`, users `test`/`test` and `test2`/`test`. Libraries `Movies` and `Shows`. Movies: `Seek & Hide` (3 min, SRT and ASS subtitle tracks), `Subs Test (2022)` and `Test Movie (2020)` (2-min H.264 clips with no subtitles or chapters). Shows: `Dette er en test show`, one season of 2 episodes. The server was recreated with less media than before, so steps in `features/` that need `HEVC Test (2021)`, Season 2, a third episode or chapters don't match it. Override with `FV_SERVER=<url>`.
+- Test server: Docker container `plainfin-test-jellyfin` at `http://localhost:8097`, users `test`/`test` and `test2`/`test`. Libraries `Movies` and `Shows`, with the media in the table in `features/README.md`. Override with `FV_SERVER=<url>`.
+- When the server doesn't match that table (a recreated server, a missing item), run `.claude/skills/verify-finimal/test-media`. It checks the container, the server and the `test` login first. Then it makes the synthetic files with ffmpeg in a container, writes them into the folder the container mounts as `/media`, removes stand-ins at the same names, scans, and marks every movie and episode played for `test`. It takes about a minute and prints each item with its id, runtime, subtitle codecs, chapter count and played state. Change the media there, not by hand, and update the table with it.
 - Never touch the `jellyfin` container (the user's real server) or the `finimal-win` / `oganesson-win` containers.
 - Other sessions build on this machine. Before you call a failure real, run `uptime`. At load above 8, a failure counts only if a rerun at low load also fails.
 
@@ -72,7 +73,7 @@ finimal-verify stop                  kill this run's app and Xvfb, delete scratc
 Driving rules:
 
 - Text matching is case-sensitive and substring-based. OCR reads `0` as `O` and adds stray marks (`‘Subs Test (2022)`, `<€ Movies` for the back arrow). Match a distinctive fragment such as `Subs Test`, not a full label with digits.
-- Icon-only buttons have no text. With the 1280x800 window that a fresh config opens at (160,100), the Libraries bar has Settings (gear) at `1364 132` and the account avatar at `1412 132`. A screen's back arrow sits at `188 132`; `key Escape` also goes back.
+- Icon-only buttons have no text. With the 1280x800 window that a fresh config opens at (160,100), the Libraries bar has Search (magnifier) at `1268 132`, Settings (gear) at `1316 132`, the account avatar (opens Accounts) at `1364 132` and the ⋮ menu at `1412 132`. A library's bar has Search at `1364 132`. A screen's back arrow sits at `188 132`; `key Escape` also goes back.
 - In the player, a click toggles pause; `move` shows the controls without a click. Use keys: `space` pause, `Left`/`Right` seek, `Page_Down`/`Page_Up` chapters, `Escape` leaves. The bottom line reads `0:21 / 2:00  (buffered 2:00)`; OCR often drops the time over video, so wait for `buffered`.
 - After a click, `wait` for the next screen's text instead of sleeping a fixed time.
 

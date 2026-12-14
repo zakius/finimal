@@ -21,7 +21,7 @@ Preconditions:
 
 - Launched as `test`. Libraries screen shown.
 
-- **Open.** Run `$V xy 1364 132` (gear) and `$V wait "Accounts and PIN"`. The Account section reads `test · http://localhost:8097`. Run `$V click "Accounts and PIN"`, `$V wait "Add account"`, and `$V shot accounts-list`. The list shows `test (current)`.
+- **Open.** Run `$V xy 1316 132` (gear) and `$V wait "Accounts and PIN"`. The Account section reads `test · http://localhost:8097`. Run `$V click "Accounts and PIN"`, `$V wait "Add account"`, and `$V shot accounts-list`. The list shows `test (current)`.
 - **Add test2.** Run `$V click "Add account"`, `$V click Username`, `$V type test2`, `$V click Password`, `$V type test`, `$V click "Log in"`, and `$V wait Movies 20`. Then go back to Accounts and run `$V shot accounts-two`. The list has both users.
 - **PIN.** Run `$V click "Set PIN"`, `$V type 1234`, and `$V click OK`. The row shows `PIN`. Switch to `test` and back. A `PIN` dialog appears, a wrong value shows `Wrong PIN`, and `1234` switches. Run `$V shot accounts-pin`.
 - **Restore.** Run `Remove PIN` on any account that got one. `$V stop` deletes the run's settings, which removes the local accounts. Tokens stay on the server as devices named after this machine.
