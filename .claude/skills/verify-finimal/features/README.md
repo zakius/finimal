@@ -7,7 +7,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 - The test server `plainfin-test-jellyfin` answers at `http://localhost:8097` with users `test`/`test` and `test2`/`test`.
 - `$V build` ran after the last source change, and `$V launch` printed `ready`.
 - `$V doctor` exits 0 and names this checkout's jar.
-- The server is shared with other sessions and keeps their changes. Every item under user `test` is usually already `Played`, and the movies have resume points, but an item that `../test-media` adds starts unplayed. Read the starting state with `$V api` before you assert a change.
+- The server is shared with other sessions and keeps their changes. Every item under user `test` is usually already `Played` (`../test-media` marks them so), and the movies may have resume points. Read the starting state with `$V api` before you assert a change.
 - Never drive an instance this run did not start, and never point the app at the `jellyfin` container on :8096.
 
 ## Driving conventions
@@ -30,17 +30,17 @@ Each feature file starts with an H1 title and one paragraph that describes the u
 
 ## Test media
 
-`../test-media` rebuilds every item but `Seek & Hide` (see `SKILL.md`). Jellyfin derives an id from the file's path, so the ids stay the same on a recreated server.
+`../test-media` rebuilds every item (see `SKILL.md`). Jellyfin derives an id from the file's path, so the ids stay the same on a recreated server.
 
 | Item | Id | Runtime | Notes |
 | --- | --- | --- | --- |
 | Subs Test (2022) | `54f15171b8f4c52c08819d2f3d376614` | 2:00 | 1080p H.264, embedded ASS track `ASS - English` (off by default), 4 chapters every 30 s: Intro, Part A, Part B, Credits |
 | Test Movie (2020) | `da7db03047855530a8c82f7e82385556` | 7:00 | 720p H.264 MP4, no chapters |
 | HEVC Test (2021) | `942fddcbde57fb40417f6243c6a6aaa6` | 7:00 | 720p 8-bit HEVC |
-| Seek & Hide | `c8c9a0ebe76e818d2f087c3d234a7c2e` | 3:00 | SRT and ASS tracks. Not from the script: a file the server already had |
+| Seek & Hide | `c8c9a0ebe76e818d2f087c3d234a7c2e` | 3:00 | Folder `Seek Subs (2024)`. 360p H.264 with a keyframe every 10 s, tracks `SRT` and `ASS` (default) with a numbered line every 10 s from 0:08 |
 | Dette er en test show | `9ea196e7ccc3ae17d2c3f75c3ab34406` | | Season 1: 3 episodes of 6:00. Season 2: 3 episodes of 1:00 |
 
-The video is ffmpeg's `testsrc` pattern, whose counter shows the current second, with a quiet 440 Hz tone.
+The video is ffmpeg's `testsrc2` pattern, with the running time at the top left, and a quiet 440 Hz tone.
 
 ## Features
 

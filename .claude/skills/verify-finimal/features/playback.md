@@ -25,7 +25,7 @@ Preconditions:
 - Launched as `test`. Libraries screen shown.
 - For progress checks, use `Test Movie (2020)` (7:00). See Gotchas for `Subs Test`.
 
-- **Start.** Run `$V click Movies`, `$V wait "Test Movie"`, `$V click "Test Movie"`. Wait 5 s, then run `$V shot playback-start`. The window shows video, and the mpv OSD at the top left shows a running timestamp.
+- **Start.** Run `$V click Movies`, `$V wait "Test Movie"`, `$V click "Test Movie"`. Wait 5 s, then run `$V shot playback-start`. The window shows video, and the clock that the test video draws at its top left runs.
 - **Pause and show controls.** Run `$V key space`, then `$V move 800 300` to show the controls without a click. Then run `$V wait buffered 10` and `$V shot playback-paused`. The bottom line reads `m:ss / 7:00  (buffered 7:00)` with a play icon, and the title bar reads `Test Movie (2020)`.
 - **Seek.** Run `$V key Right Right`, `$V move 820 320`, and `$V shot playback-seeked`. The time is 20 s later (the skip step is 10 s by default, set in Settings). A seek reports to the server 0.5 s later, so `PlaybackPositionTicks` grows by 200000000.
 - **Server sees the pause.** A pause reports at once. After 1 s, `$V api /Users/<USER_ID>/Items/da7db03047855530a8c82f7e82385556 | jq .UserData.PlaybackPositionTicks` matches the paused time (10,000,000 ticks a second). Save it to `<EVIDENCE>/playback-server-paused.json`.
