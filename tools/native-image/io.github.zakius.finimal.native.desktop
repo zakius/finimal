@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=finimal (native)
+Comment=GraalVM native-image test build of finimal; shares its settings with the regular finimal
+Exec=/home/zakius/.local/opt/finimal-native/finimal.sh
+Icon=io.github.zakius.finimal
+Categories=AudioVideo;Video;Player;
+# AWT names the window after the bottom frame of its startup stack, which in this native image is a generated lambda
+# class, fixed for this binary.
+StartupWMClass=java-lang-invoke-LambdaForm$DMH/sa346b79c

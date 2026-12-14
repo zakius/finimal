@@ -1,0 +1,340 @@
+{
+ "reflection": [
+  {
+   "type": "java.io.OutputStream",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "java.lang.Boolean",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "java.lang.Float",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "java.lang.RuntimeException",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "java.lang.String",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "java.lang.System",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "java.lang.Throwable",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "java.util.Iterator",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "kotlin.jvm.functions.Function0",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.AnimationFrameInfo",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.Color4f",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.Drawable",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.FontFamilyName",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.FontFeature",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.FontMetrics",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.FontMgr",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.FontVariation",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.FontVariationAxis",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.ImageInfo",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.impl.Native",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.IPoint",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.IRect",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.PaintFilterCanvas",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.paragraph.DecorationStyle",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.paragraph.LineMetrics",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.paragraph.Shadow",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.paragraph.TextBox",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.Path",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.PathSegment",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.Point",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.Rect",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.RRect",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.RSXform",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.shaper.BidiRun",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.shaper.FontMgrRunIterator",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.shaper.FontRun",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.shaper.HbIcuScriptRunIterator",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.shaper.IcuBidiRunIterator",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.shaper.LanguageRun",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.shaper.RunHandler",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.shaper.RunInfo",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.shaper.ScriptRun",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.shaper.ShapingOptions",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.shaper.TextBlobBuilderRunHandler",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.skottie.Logger",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.skottie.LogLevel",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.svg.SVGLength",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  },
+  {
+   "type": "org.jetbrains.skia.svg.SVGPreserveAspectRatio",
+   "jniAccessible": true,
+   "allDeclaredFields": true,
+   "allDeclaredMethods": true,
+   "allDeclaredConstructors": true
+  }
+ ]
+}
