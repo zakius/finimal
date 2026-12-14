@@ -12,13 +12,21 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.platform.Font
 import finimal.core.catching
+import org.jetbrains.skiko.SystemTheme
+import org.jetbrains.skiko.currentSystemTheme
 import finimal.core.writeAtomically
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
+// Skiko reads the Linux theme through dlopen("libdbus-1.so"), a name only the D-Bus development package installs. Without
+// it, Skiko reports UNKNOWN and isSystemInDarkTheme() says light, while the fast-start panels paint dark. window.dark is
+// the app's own reading of the same portal setting (LinuxEnv.querySystemDarkTheme), so it decides when Skiko can't.
 @Composable
-internal actual fun platformColors(dark: Boolean): ColorScheme = if (dark) darkColorScheme() else lightColorScheme()
+internal actual fun platformColors(dark: Boolean): ColorScheme {
+    val useDark = if (currentSystemTheme == SystemTheme.UNKNOWN) App.platform.store["window.dark"] as Boolean? ?: dark else dark
+    return if (useDark) darkColorScheme() else lightColorScheme()
+}
 
 private val desktopIconFontFamily: FontFamily by lazy {
     val bytes = Thread.currentThread().contextClassLoader.getResourceAsStream("finimal_icons.ttf")!!.use { it.readAllBytes() }
