@@ -22,7 +22,7 @@ Preconditions:
 - **Open.** Run `$V click Search` and `$V wait "Type to search"`. Run `$V shot search-open`.
 - **Match.** Run `$V type subs` and `$V wait "Subs Test"`. Only `Subs Test (2022)` shows. Run `$V shot search-match`.
 - **No match.** Run `$V key ctrl+a` and `$V type zzzz`, then `$V wait "No results"` and `$V shot search-none`.
-- **In a library.** Run `$V key Escape`, `$V click Movies`, `$V click Search` (the field), `$V type hevc`, and `$V wait "HEVC Test"`. The other two titles are gone. Run `$V shot search-library`.
+- **In a library.** Run `$V key Escape`, `$V click Movies`, `$V click Search` (the field), `$V type hevc`, and `$V wait "HEVC Test"`. The other three titles are gone. Run `$V shot search-library`.
 
 ## Gotchas
 
