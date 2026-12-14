@@ -73,7 +73,7 @@ finimal-verify stop                  kill this run's app and Xvfb, delete scratc
 Driving rules:
 
 - Text matching is case-sensitive and substring-based. OCR reads `0` as `O` and adds stray marks (`‘Subs Test (2022)`, `<€ Movies` for the back arrow). Match a distinctive fragment such as `Subs Test`, not a full label with digits.
-- Icon-only buttons have no text. With the 1280x800 window that a fresh config opens at (160,100), the Libraries bar has Settings (gear) at `1364 132` and the account avatar at `1412 132`. A screen's back arrow sits at `188 132`; `key Escape` also goes back.
+- Icon-only buttons have no text. With the 1280x800 window that a fresh config opens at (160,100), the Libraries bar has Search (magnifier) at `1268 132`, Settings (gear) at `1316 132`, the account avatar (opens Accounts) at `1364 132` and the ⋮ menu at `1412 132`. A library's bar has Search at `1364 132`. A screen's back arrow sits at `188 132`; `key Escape` also goes back.
 - In the player, a click toggles pause; `move` shows the controls without a click. Use keys: `space` pause, `Left`/`Right` seek, `Page_Down`/`Page_Up` chapters, `Escape` leaves. The bottom line reads `0:21 / 2:00  (buffered 2:00)`; OCR often drops the time over video, so wait for `buffered`.
 - After a click, `wait` for the next screen's text instead of sleeping a fixed time.
 

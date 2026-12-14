@@ -23,7 +23,7 @@ Preconditions:
 
 - Launched as `test`. Libraries screen shown.
 
-- **Libraries.** Run `$V shot browse-libraries`. The OCR has `Movies` and `Shows`, and the bar has `Search`.
+- **Libraries.** Run `$V shot browse-libraries`. The OCR has `Movies` and `Shows`, and the bar has the search, settings and account icons.
 - **Grid.** Run `$V click Movies` and `$V wait "Date added"`. Four titles show: `HEVC Test (2021)`, `Seek & Hide`, `Subs Test (2022)`, `Test Movie (2020)`. Run `$V shot browse-grid`.
 - **Unplayed filter.** Run `$V click Unplayed` and `$V shot browse-unplayed`. With every item played, the grid shows `Nothing unplayed here`. Run `$V click Unplayed` again to clear the filter.
 - **Series.** Run `$V key Escape`, `$V click Shows`, `$V wait Dette`, `$V click Dette`, and `$V wait "Season 2"`. Run `$V shot browse-series`.
