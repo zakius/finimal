@@ -28,18 +28,20 @@ import finimal.core.catching
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -188,7 +190,7 @@ object Media : Downloads {
         File(storageRoot(), "transcodes").deleteRecursively()
         memo = null
         memoById = null
-        transcodeDoneBytes.clear()
+        transcodeProgress.clear()
         changes++
         val old = scratch
         App.prefs.storageIndex = index
@@ -294,8 +296,8 @@ object Media : Downloads {
     fun subsDir(id: String) = File(ctx.filesDir, "subs/$id")
 
     private var memo: List<Download>? = null
-    private var memoById: Map<String, Download>? = null
-    private val transcodeDoneBytes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** [memo] by item ID. Written under the monitor with [memo], read without it by [cachedDownload]. */
+    @Volatile private var memoById: Map<String, Download>? = null
 
     @Synchronized
     override fun downloads(): List<Download> {
@@ -346,10 +348,14 @@ object Media : Downloads {
         return memoById?.get(id)
     }
 
-    /** Returns (known=true, download) without disk I/O when download records are already in memory. */
-    @Synchronized
-    fun cachedDownload(id: String): Pair<Boolean, Download?> =
-        if (memo != null) true to memoById?.get(id) else false to null
+    /**
+     * Returns (known=true, download) without disk I/O when download records are already in memory. It takes no lock,
+     * because the main thread calls it and the monitor is held during disk I/O.
+     */
+    fun cachedDownload(id: String): Pair<Boolean, Download?> {
+        val records = memoById ?: return false to null
+        return true to records[id]
+    }
 
     @Volatile var downloading: String? = null
         set(value) {
@@ -418,17 +424,26 @@ object Media : Downloads {
             metaFile(id).delete()
             memo = memo?.filterNot { it.item.id.toString() == id }
             memoById = memoById?.minus(id)
-            transcodeDoneBytes.remove(id)
             changes++
             if (downloading == id) kickDownloads(restart = true)
             d
         }
         if (!recordedElsewhere(id)) subsDir(id).deleteRecursively()
-        if (d != null && playing != key(d.item) && !ownedElsewhere(d)) removeDownloadBytes(d)
+        if (d != null && playing != key(d.item) && !ownedElsewhere(d)) {
+            removeDownloadBytes(d)
+            // Again, now that the bytes are gone: a screen that read storage use after the first bump counted them as buffer.
+            synchronized(this) { changes++ }
+        }
     }
 
     private fun removeDownloadBytes(d: Download) {
-        if (d.transcoded) transcodeDir(d.item.id.toString()).deleteRecursively() else scratch.delete(key(d.item))
+        if (!d.transcoded) {
+            scratch.delete(key(d.item))
+            return
+        }
+        val id = d.item.id.toString()
+        transcodeDir(id).deleteRecursively()
+        transcodeProgress.remove(id)
     }
 
     @Synchronized
@@ -476,22 +491,31 @@ object Media : Downloads {
         }
         val id = d.item.id.toString()
         val dir = transcodeDir(id)
-        val playlistFile = File(dir, PLAYLIST)
-        val isDone = playlistFile.exists()
-        if (isDone) {
-            val cachedBytes = transcodeDoneBytes.computeIfAbsent(id) {
-                dir.listFiles().orEmpty().sumOf { it.length() }
-            }
-            return Progress(cachedBytes, 0L, 100, true)
+        val p = transcodeProgress.computeIfAbsent(id) {
+            val remote = File(dir, "remote.m3u8")
+            val total = if (remote.exists()) remote.readLines().count(::isSegment) else 0
+            scanTranscode(dir, total)
         }
-        val files = dir.listFiles().orEmpty()
-        val remote = File(dir, "remote.m3u8")
-        val total = if (remote.exists()) remote.readLines().count(::isSegment) else 0
-        val done = files.count { it.name.endsWith(".ts") }
-        val bytes = files.sumOf { it.length() }
-        val percent = if (total > 0) done * 100 / total else 0
-        return Progress(bytes, 0L, percent, false)
+        if (File(dir, PLAYLIST).exists()) return Progress(p.bytes, 0L, 100, true)
+        val percent = if (p.total > 0) p.done * 100 / p.total else 0
+        return Progress(p.bytes, 0L, percent, false)
     }
+
+    /** The finished segments of a transcoded download, and the number its playlist lists (0 before it is fetched). */
+    private class TranscodeProgress(val total: Int, val done: Int, val bytes: Long)
+
+    /**
+     * By item ID, so a status tick doesn't stat thousands of segments. A segment gets its final name inside `compute`,
+     * which a scan for the same ID also runs in, so no segment is counted twice or missed.
+     */
+    private val transcodeProgress = ConcurrentHashMap<String, TranscodeProgress>()
+
+    private fun scanTranscode(dir: File, total: Int): TranscodeProgress {
+        val segments = dir.listFiles().orEmpty().filter { it.name.endsWith(".ts") }
+        return TranscodeProgress(total, segments.size, segments.sumOf { it.length() })
+    }
+
+    private val apiKeyParameter = Regex("ApiKey=[^&]*")
 
     /**
      * Fetches the segments [d] lacks, in order, then writes [PLAYLIST]. The server's playlist is kept
@@ -516,18 +540,24 @@ object Media : Downloads {
         }
         val lines = remote.readLines()
         val segments = lines.filter(::isSegment)
+        transcodeProgress.compute(id) { _, _ -> scanTranscode(dir, segments.size) }
         for ((n, uri) in segments.withIndex()) {
             val file = File(dir, "$n.ts")
             if (file.exists()) continue
             // The saved playlist's URLs carry the token from when it was fetched, so swap in the current one.
-            val url = base + uri.replace(Regex("ApiKey=[^&]*"), "ApiKey=${App.prefs.token}")
+            val url = base + uri.replace(apiKeyParameter, "ApiKey=${App.prefs.token}")
             transcodeHttp.newCall(Request.Builder().url(url).build()).cancellable { r ->
                 if (!r.isSuccessful) throw HttpStatus(r.code)
                 val tmp = File(dir, "$n.tmp")
-                tmp.outputStream().use { out ->
+                val bytes = tmp.outputStream().use { out ->
                     r.body.byteStream().copyTo(out)
                 }
-                if (!tmp.renameTo(file)) throw IOException("rename failed")
+                transcodeProgress.compute(id) { _, p ->
+                    // A replaced worker can finish the same segment as its successor. Null makes the next tick rescan.
+                    val alreadyCounted = file.exists()
+                    if (!tmp.renameTo(file)) throw IOException("rename failed")
+                    if (p == null || alreadyCounted) null else TranscodeProgress(p.total, p.done + 1, p.bytes + bytes)
+                }
             }
             onProgress((n + 1) * 100 / segments.size)
         }
@@ -680,38 +710,48 @@ object Media : Downloads {
             .forEach { it.deleteRecursively() }
     }
 
-    /** [sideloadedSubs] as files, fetched once so playback works offline too. */
-    suspend fun fetchSubtitles(item: BaseItemDto, transcode: Boolean): Map<Int, File> {
-        val subs = sideloadedSubs(item, transcode)
-        if (subs.isEmpty()) return emptyMap()
-        val id = item.id.toString()
-        val source = item.mediaSources?.firstOrNull() ?: return emptyMap()
-        return coroutineScope {
-            val dir = withContext(Dispatchers.IO) { subsDir(id).apply { mkdirs() } }
-            val fetches = subs.map { stream ->
-                async(Dispatchers.IO) {
-                    val file = File(dir, "${stream.index}.${subtitleExt(stream)}")
-                    if (!file.exists()) {
-                        val fetch = synchronized(subtitleFetches) {
-                            subtitleFetches.getOrPut(file) {
-                                App.platform.scope.async(Dispatchers.IO, CoroutineStart.LAZY) {
-                                    try {
-                                        catching { download(App.server.subtitleUrl(id, source.id!!, stream), file) }
-                                    } finally {
-                                        synchronized(subtitleFetches) { subtitleFetches.remove(file) }
-                                    }
-                                }
-                            }
-                        }
-                        fetch.start()
-                        fetch.await()
-                    }
-                    if (file.exists()) Pair(stream.index, file) else null
-                }
+    /** Fetches [sideloadedSubs] to files, once, so playback works offline too. */
+    suspend fun fetchSubtitles(item: BaseItemDto, transcode: Boolean) {
+        // Each request can start an ffmpeg on the server.
+        val turns = Semaphore(MAX_SUBTITLE_FETCHES)
+        coroutineScope {
+            for (stream in sideloadedSubs(item, transcode)) {
+                launch { turns.withPermit { fetchSubtitle(item, stream) } }
             }
-            fetches.awaitAll().filterNotNull().toMap()
         }
     }
+    private const val MAX_SUBTITLE_FETCHES = 3
+
+    /** One of [sideloadedSubs] as a file, null when the server doesn't deliver it. Leaving early doesn't stop the download. */
+    suspend fun fetchSubtitle(item: BaseItemDto, stream: MediaStream): File? = withContext(Dispatchers.IO) {
+        val file = subtitleFile(item, stream)
+        if (!file.exists()) {
+            val id = item.id.toString()
+            val sourceId = item.mediaSources!!.first().id!!
+            file.parentFile!!.mkdirs()
+            val fetch = synchronized(subtitleFetches) {
+                subtitleFetches.getOrPut(file) {
+                    App.platform.scope.async(Dispatchers.IO, CoroutineStart.LAZY) {
+                        try {
+                            catching { download(App.server.subtitleUrl(id, sourceId, stream), file) }
+                        } finally {
+                            synchronized(subtitleFetches) { subtitleFetches.remove(file) }
+                        }
+                    }
+                }
+            }
+            fetch.start()
+            fetch.await()
+        }
+        file.takeIf { it.exists() }
+    }
+
+    /** The streams of [subs] already on disk, with their files. */
+    suspend fun fetchedSubtitles(item: BaseItemDto, subs: List<MediaStream>): Map<MediaStream, File> =
+        withContext(Dispatchers.IO) { subs.associateWith { subtitleFile(item, it) }.filterValues { it.exists() } }
+
+    private fun subtitleFile(item: BaseItemDto, stream: MediaStream) =
+        File(subsDir(item.id.toString()), "${stream.index}.${subtitleExt(stream)}")
 
     /**
      * Subtitle downloads in progress, one per file. A prefetch, the player and a replay all ask for the same file, and
@@ -719,8 +759,11 @@ object Media : Downloads {
      */
     private val subtitleFetches = HashMap<File, Deferred<*>>()
 
+    // The server sends nothing until ffmpeg has read the whole video for its subtitles, which takes over 10 s for a big one.
+    private val subtitleHttp by lazy { http.newBuilder().readTimeout(60, TimeUnit.SECONDS).build() }
+
     private fun download(url: String, file: File) {
-        http.newCall(Request.Builder().url(url).build()).execute().use { r ->
+        subtitleHttp.newCall(Request.Builder().url(url).build()).execute().use { r ->
             if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
             val tmp = File.createTempFile(file.name, ".tmp", file.parentFile)
             try {
@@ -766,7 +809,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     continue
                 }
                 catching { setForeground(foregroundInfo(d, null)) }
-                withContext(Dispatchers.IO) { Media.fetchSubtitles(d.item, d.transcoded) }
+                Media.fetchSubtitles(d.item, d.transcoded)
                 var lastUpdate = 0L
                 var lastPercent = -1
                 fun report(percent: Int) {

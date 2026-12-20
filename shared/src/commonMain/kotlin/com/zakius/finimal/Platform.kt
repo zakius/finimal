@@ -140,30 +140,34 @@ object App {
             val kept = pendingStore
             if (kept != null) return kept
         }
-        val account = prefs.baseUrl to prefs.userId
+        val baseUrl = prefs.baseUrl
+        val userId = prefs.userId
         val current = pendingStore
-        if (current != null && pendingAccount == account) return current
-        val hash = java.security.MessageDigest.getInstance("SHA-1").digest("${account.first}\u0000${account.second}".toByteArray())
+        if (current != null && pendingBaseUrl == baseUrl && pendingUserId == userId) return current
+        val hash = java.security.MessageDigest.getInstance("SHA-1").digest("$baseUrl\u0000$userId".toByteArray())
         val name = hexPrefix(hash, 8)
         val file = File(platform.appFiles, "pending-$name.json")
         val legacy = File(platform.appFiles, "pending.json")
-        if (account.second != null && legacy.exists() && !file.exists()) catching { legacy.moveOver(file) }
+        if (userId != null && legacy.exists() && !file.exists()) catching { legacy.moveOver(file) }
         val store = PendingStore(file)
         pendingStore = store
-        pendingAccount = account
+        pendingBaseUrl = baseUrl
+        pendingUserId = userId
         store
     }
 
     /** Lock-free check: true when the current account's pending store is loaded in memory and empty. */
     fun pendingLoadedEmpty(): Boolean {
-        val current = pendingStore ?: return false
         val uid = prefs.userId
-        if (uid != null && pendingAccount != (prefs.baseUrl to uid)) return false
-        return current.isEmpty()
+        if (uid != null && (pendingUserId != uid || pendingBaseUrl != prefs.baseUrl)) return false
+        // Read last: [pending] sets the store before its account, so a matching account means this is its store.
+        return pendingStore?.isEmpty() == true
     }
 
     @Volatile private var pendingStore: PendingStore? = null
-    @Volatile private var pendingAccount: Pair<String?, String?>? = null
+    // Two fields, not a Pair: pendingLoadedEmpty runs for every row drawn and must not allocate.
+    @Volatile private var pendingBaseUrl: String? = null
+    @Volatile private var pendingUserId: String? = null
 
     /**
      * IO one task at a time, in the order submitted. Play-state records and [Server.flush]'s read

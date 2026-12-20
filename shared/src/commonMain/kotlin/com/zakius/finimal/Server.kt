@@ -670,6 +670,17 @@ fun BaseItemDto.localState(): Pair<PlayState?, Boolean> {
     return Pair(state, local != null)
 }
 
+/** What a list row draws of an item's play state. An item without one counts as unplayed at the start. */
+data class DisplayState(val positionTicks: Long, val played: Boolean, val unsynced: Boolean)
+
+/** [localState] without the last-played date, whose time zone conversion is too slow to run for every row of a list. */
+fun BaseItemDto.localDisplayState(): DisplayState {
+    App.localChanges // Reading this makes a composable caller redraw on the next local change.
+    val local = if (App.pendingLoadedEmpty()) null else App.pending.get(id.toString())
+    if (local != null) return DisplayState(local.positionTicks, local.played, unsynced = true)
+    return DisplayState(userData?.playbackPositionTicks ?: 0, userData?.played == true, unsynced = false)
+}
+
 fun subtitleExt(stream: MediaStream) = when (val c = stream.codec?.lowercase()) {
     "subrip", null -> "srt"
     "webvtt" -> "vtt"

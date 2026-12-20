@@ -2,7 +2,10 @@ package com.zakius.finimal
 
 import finimal.core.catching
 import finimal.core.writeAtomically
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import java.security.MessageDigest
 import java.io.File
 import androidx.compose.ui.semantics.contentDescription
@@ -123,6 +126,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.Dispatchers
@@ -133,7 +137,6 @@ import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ImageType
-import finimal.core.PlayState
 import finimal.core.TICKS_PER_MS
 import kotlin.math.abs
 
@@ -147,7 +150,9 @@ data class LibraryEntry(val id: String, val name: String)
 /**
  * The same lists on disk, so a cold start shows the last list at once instead of "Loading…".
  * For display only: pending local play state is drawn over it, and a fresh fetch replaces it.
+ * The JSON is streamed: a big library's is several MB, and a String of it would double that on the heap.
  */
+@OptIn(ExperimentalSerializationApi::class)
 object ListSnapshots {
     private val json by lazy { Json { ignoreUnknownKeys = true } }
     private val dir get() = File(App.platform.appCache, "lists")
@@ -159,16 +164,24 @@ object ListSnapshots {
         if (key.size == 2) readFastLibraryEntries(key)?.let { entries ->
             return entries.map { e -> BaseItemDto(id = java.util.UUID.fromString(e.id), type = BaseItemKind.COLLECTION_FOLDER, name = e.name) }
         }
-        val decoded = catching { json.decodeFromString<List<BaseItemDto>>(file(key).readText()) }.getOrNull()
+        val decoded = catching {
+            file(key).inputStream().buffered().use { json.decodeFromStream<List<BaseItemDto>>(it) }
+        }.getOrNull()
         if (decoded != null && key.size == 2) writeFastLibraries(key, decoded)
         return decoded
     }
 
+    // One writer at a time: a prefetch and a screen can save the same list, and both would stream into one temp file.
+    @Synchronized
     fun write(key: List<Any?>, list: List<BaseItemDto>) {
         catching {
             dir.mkdirs()
             if (key.size == 2) writeFastLibraries(key, list)
-            file(key).writeAtomically(json.encodeToString(list), sync = false)
+            file(key).writeAtomically(sync = false) { out ->
+                val buffered = out.buffered()
+                json.encodeToStream(list, buffered)
+                buffered.flush()
+            }
         }
     }
 
@@ -386,9 +399,6 @@ fun rememberDownloadStatusesState(): State<Map<String, DownloadStatus>?> {
     }
 }
 
-@Composable
-fun rememberDownloadStatuses(): Map<String, DownloadStatus>? = rememberDownloadStatusesState().value
-
 private suspend fun downloadAll(episodes: List<BaseItemDto>) {
     val downloads = App.downloads ?: return
     val noun = if (episodes.all { it.type == BaseItemKind.MOVIE }) "movie" else "episode"
@@ -475,7 +485,7 @@ private fun markAllAction(onChanged: () -> Unit): (List<BaseItemDto>) -> Unit {
     val scope = rememberCoroutineScope()
     val eps = asking
     if (eps != null) {
-        val played = !eps.all { ep -> ep.localState().first?.played == true }
+        val played = !eps.all { ep -> ep.localDisplayState().played }
         val plural = if (eps.size == 1) "" else "s"
         val playedWord = if (played) "played" else "unplayed"
         Confirm(
@@ -874,13 +884,18 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
             },
         ) { App.server.items(libraryId, sort, unplayed, query) }
     }
-    val livePreview = remember(libraryId, sort, unplayed, search, query) {
-        if (libraryId != null && search.isNotBlank() && search != query) {
-            AppCache.deriveLibraryList(App.prefs.baseUrl, App.prefs.userId, libraryId, sort, unplayed, search)
+    val previewing = libraryId != null && search.isNotBlank() && search != query
+    val preview by produceState<List<BaseItemDto>?>(null, libraryId, sort, unplayed, search, query) {
+        value = if (libraryId != null && previewing) {
+            withContext(Dispatchers.Default) {
+                AppCache.deriveLibraryList(App.prefs.baseUrl, App.prefs.userId, libraryId, sort, unplayed, search)
+            }
         } else {
             null
         }
     }
+    // The state still holds the last preview when the search is cleared or submitted.
+    val livePreview = if (previewing) preview else null
     val shownLoad = if (livePreview != null && (livePreview.isNotEmpty() || items.result == null)) {
         Load(Result.success(livePreview), items.refreshError)
     } else {
@@ -961,14 +976,17 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
         val statusesState = rememberDownloadStatusesState()
         val scope = rememberCoroutineScope()
         val gridState = rememberSaveable(sort, unplayed, query, saver = LazyGridState.Saver) { LazyGridState() }
-        var hoveredItem by remember { mutableStateOf<BaseItemDto?>(null) }
+        // A flow, not Compose state: reading state here would recompose the whole grid on every hover or focus move.
+        val hoveredItem = remember { MutableStateFlow<BaseItemDto?>(null) }
         LaunchedEffect(hoveredItem) {
-            val target = hoveredItem ?: return@LaunchedEffect
-            delay(150)
-            if (target.type == BaseItemKind.SERIES) {
-                AppCache.prefetchSeries(target.id.toString())
-            } else if (target.type == BaseItemKind.MOVIE) {
-                AppCache.prefetchPlayable(target.id.toString(), includeSubtitles = false)
+            hoveredItem.collectLatest { target ->
+                if (target == null) return@collectLatest
+                delay(150)
+                if (target.type == BaseItemKind.SERIES) {
+                    AppCache.prefetchSeries(target.id.toString())
+                } else if (target.type == BaseItemKind.MOVIE) {
+                    AppCache.prefetchPlayable(target.id.toString(), includeSubtitles = false)
+                }
             }
         }
         Loaded(shownLoad, { refresh++ }, { push(Screen.Downloads) }) { list ->
@@ -1014,7 +1032,7 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
                                 item,
                                 statusesState = null,
                                 onClick = { push(Screen.Series(item.id.toString(), item.name.orEmpty())) },
-                                onFocusOrHover = { hoveredItem = item },
+                                onFocusOrHover = { hoveredItem.value = item },
                             )
                         } else {
                             Poster(
@@ -1023,7 +1041,7 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
                                 onClick = { push(Screen.Play(item.id.toString())) },
                                 onStartOver = { scope.launch { startOver(item, push) } },
                                 onChanged = { refresh++ },
-                                onFocusOrHover = { hoveredItem = item },
+                                onFocusOrHover = { hoveredItem.value = item },
                             )
                         }
                     }
@@ -1043,8 +1061,7 @@ private fun Poster(
     onFocusOrHover: (() -> Unit)? = null,
 ) {
     val itemId = remember(item.id) { item.id.toString() }
-    val local by remember(item) { derivedStateOf { item.localState() } }
-    val (state, unsynced) = local
+    val local by remember(item) { derivedStateOf { item.localDisplayState() } }
     val download by remember(itemId, statusesState) {
         derivedStateOf { statusesState?.value?.get(itemId) }
     }
@@ -1112,7 +1129,7 @@ private fun Poster(
             }
             val unplayedCount = item.userData?.unplayedItemCount ?: 0
             val badge = when {
-                state?.played == true -> "✓"
+                local.played -> "✓"
                 unplayedCount > 0 -> unplayedCount.toString()
                 else -> null
             }
@@ -1127,14 +1144,14 @@ private fun Poster(
                         .semantics { contentDescription = if (badge == "✓") "Played" else "$badge unplayed" },
                 )
             }
-            if (unsynced) Text("not synced", color = Color.White, style = MaterialTheme.typography.labelSmall,
+            if (local.unsynced) Text("not synced", color = Color.White, style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.align(Alignment.BottomStart).padding(bottom = if (focused) 7.dp else 4.dp).background(Color(0xAA000000)))
-            ProgressBar(item, state, Modifier.align(Alignment.BottomStart).padding(if (focused) 3.dp else 0.dp))
+            ProgressBar(item, local.positionTicks, Modifier.align(Alignment.BottomStart).padding(if (focused) 3.dp else 0.dp))
             if (onChanged != null && menu) MenuAt(menuAt) {
                 ItemMenu(
                     item,
-                    state?.played == true,
-                    unsynced,
+                    local.played,
+                    local.unsynced,
                     onDismiss = { menu = false },
                     downloaded = dl != null,
                     onStartOver = onStartOver,
@@ -1192,7 +1209,7 @@ fun SeriesScreen(modifier: Modifier, screen: Screen.Series, push: (Screen) -> Un
                 val counts = HashMap<java.util.UUID, Int>()
                 for (ep in all) {
                     val sid = ep.seasonId ?: continue
-                    if (ep.locationType != LocationType.VIRTUAL && ep.localState().first?.played != true) {
+                    if (ep.locationType != LocationType.VIRTUAL && !ep.localDisplayState().played) {
                         counts[sid] = (counts[sid] ?: 0) + 1
                     }
                 }
@@ -1264,7 +1281,7 @@ fun SeriesScreen(modifier: Modifier, screen: Screen.Series, push: (Screen) -> Un
                     })
                 }
                 if (markable != null) {
-                    val played = markable.all { ep -> ep.localState().first?.played == true }
+                    val played = markable.all { ep -> ep.localDisplayState().played }
                     DropdownMenuItem({ Text(if (played) "Mark all unplayed" else "Mark all played") }, {
                         close()
                         markAll(markable)
@@ -1391,7 +1408,7 @@ fun SeasonScreen(modifier: Modifier, screen: Screen.Season, push: (Screen) -> Un
                     })
                 }
                 if (!list.isNullOrEmpty()) {
-                    val played = list.all { ep -> ep.localState().first?.played == true }
+                    val played = list.all { ep -> ep.localDisplayState().played }
                     DropdownMenuItem({ Text(if (played) "Mark season unplayed" else "Mark season played") }, {
                         close()
                         markAll(list)
@@ -1437,8 +1454,8 @@ fun SeasonScreen(modifier: Modifier, screen: Screen.Season, push: (Screen) -> Un
 
 @Composable
 private fun ContinueButton(ep: BaseItemDto, onClick: () -> Unit) {
-    val local by remember(ep) { derivedStateOf { ep.localState() } }
-    val position = local.first?.positionTicks ?: 0
+    val local by remember(ep) { derivedStateOf { ep.localDisplayState() } }
+    val position = local.positionTicks
     val runtime = ep.runTimeTicks
     val minutesLeft = if (runtime != null && position > 0) (runtime - position) / TICKS_PER_MS / 60_000 else null
     Button(onClick, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -1467,8 +1484,7 @@ fun EpisodeRow(
     onChanged: () -> Unit = {},
 ) {
     val epId = remember(ep.id) { ep.id.toString() }
-    val local by remember(ep) { derivedStateOf { ep.localState() } }
-    val (state, unsynced) = local
+    val local by remember(ep) { derivedStateOf { ep.localDisplayState() } }
     val resolvedDownload by remember(epId, download, statusesState) {
         derivedStateOf { download ?: statusesState?.value?.get(epId) }
     }
@@ -1491,8 +1507,8 @@ fun EpisodeRow(
     val itemMenu = @Composable {
         ItemMenu(
             ep,
-            state?.played == true,
-            unsynced,
+            local.played,
+            local.unsynced,
             onDismiss = { menu = false },
             downloaded = resolvedDownload != null,
             onStartOver = onStartOver,
@@ -1514,16 +1530,16 @@ fun EpisodeRow(
             Box(Modifier.width(140.dp)) {
                 AsyncImage(imageRequest, null, contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9).background(Color.DarkGray))
-                ProgressBar(ep, state, Modifier.align(Alignment.BottomStart))
+                ProgressBar(ep, local.positionTicks, Modifier.align(Alignment.BottomStart))
             }
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val dl = resolvedDownload
                 val bits = listOfNotNull(
                     runtimeText,
-                    if (state?.played == true) "✓ played" else null,
+                    if (local.played) "✓ played" else null,
                     dl?.label,
-                    if (unsynced) "not synced" else null,
+                    if (local.unsynced) "not synced" else null,
                 )
                 Text(bits.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -1539,10 +1555,10 @@ fun EpisodeRow(
 }
 
 @Composable
-private fun ProgressBar(item: BaseItemDto, state: PlayState?, modifier: Modifier = Modifier) {
+private fun ProgressBar(item: BaseItemDto, positionTicks: Long, modifier: Modifier = Modifier) {
     val runtime = item.runTimeTicks ?: 0
-    if (state != null && state.positionTicks > 0 && runtime > 0) {
-        LinearProgressIndicator({ state.positionTicks.toFloat() / runtime }, modifier.fillMaxWidth())
+    if (positionTicks > 0 && runtime > 0) {
+        LinearProgressIndicator({ positionTicks.toFloat() / runtime }, modifier.fillMaxWidth())
     }
 }
 
@@ -1671,14 +1687,16 @@ private fun ItemMenu(
 @Composable
 private fun DownloadRow(
     group: String,
-    status: DownloadStatus,
+    download: Download,
+    statusesState: State<Map<String, DownloadStatus>?>,
     media: Downloads,
     push: (Screen) -> Unit,
 ) {
+    val id = remember(download.item.id) { download.item.id.toString() }
+    val current by remember(id, statusesState) { derivedStateOf { statusesState.value?.get(id) } }
+    val status = current ?: return
     val d = status.download
-    val id = remember(d.item.id) { d.item.id.toString() }
-    val local by remember(d.item) { derivedStateOf { d.item.localState() } }
-    val (state, unsynced) = local
+    val local by remember(d.item) { derivedStateOf { d.item.localDisplayState() } }
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -1696,8 +1714,8 @@ private fun DownloadRow(
     val itemMenu = @Composable {
         ItemMenu(
             d.item,
-            state?.played == true,
-            unsynced,
+            local.played,
+            local.unsynced,
             onDismiss = { menu = false },
             downloaded = true,
             onStartOver = { scope.launch { startOver(d.item, push) } },
@@ -1730,12 +1748,12 @@ private fun DownloadRow(
                 val bits = listOfNotNull(
                     status.label + size,
                     if (d.auto) "kept by keep-next" else null,
-                    if (state?.played == true) "✓ played" else null,
-                    if (unsynced) "not synced" else null,
+                    if (local.played) "✓ played" else null,
+                    if (local.unsynced) "not synced" else null,
                 )
                 Text(bits.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (status.fill != Fill.DONE) LinearProgressIndicator({ status.percent / 100f }, Modifier.fillMaxWidth().padding(top = 4.dp))
-                else ProgressBar(d.item, state)
+                else ProgressBar(d.item, local.positionTicks)
             }
             when (status.fill) {
                 Fill.RUNNING, Fill.QUEUED -> TextButton(onClick = {
@@ -1760,33 +1778,64 @@ private fun DownloadRow(
     if (showInfo) ItemInfoDialog(d.item) { showInfo = false }
 }
 
+private data class ShelfEntry(val download: Download, val done: Boolean)
+
+private class StorageUse(val buffered: Long, val free: Long, val otherAccounts: Long)
+
+/** The downloaded total follows every status tick. The rest walks the disk, so it is read on changes and every 15 s during a download. */
+@Composable
+private fun StorageLine(media: Downloads, statusesState: State<Map<String, DownloadStatus>?>, shelf: List<ShelfEntry>?) {
+    val shown = LocalShown.current
+    val downloaded by remember(statusesState) {
+        derivedStateOf { formatBytes(statusesState.value.orEmpty().values.sumOf { status -> status.bytes }) }
+    }
+    val running by remember(statusesState) {
+        derivedStateOf { statusesState.value.orEmpty().values.any { status -> status.fill == Fill.RUNNING } }
+    }
+    val use by produceState<StorageUse?>(null, media.changes, shelf, running) {
+        if (shelf == null) return@produceState
+        snapshotFlow { shown.value }.collectLatest { visible ->
+            while (visible) {
+                value = withContext(Dispatchers.IO) {
+                    StorageUse(media.bufferedBytes(), media.freeBytes(), media.otherAccountsBytes())
+                }
+                if (!running) break
+                delay(15_000)
+            }
+        }
+    }
+    val text = use?.let { u ->
+        val others = if (u.otherAccounts > 0) " · other accounts ${formatBytes(u.otherAccounts)}" else ""
+        "Downloads $downloaded$others · buffer ${formatBytes(u.buffered)} of ${App.prefs.cacheLimitGb} GB · ${formatBytes(u.free)} free"
+    }
+    Text(
+        text.orEmpty(),
+        Modifier.padding(horizontal = 16.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 @Composable
 fun DownloadsScreen(modifier: Modifier, push: (Screen) -> Unit, pop: () -> Unit) {
     val media = App.downloads!!
-    val statuses = rememberDownloadStatuses()
-    val queueItems = remember(statuses) {
-        statuses.orEmpty().values
-            .filter { status -> status.fill != Fill.DONE }
-            .sortedWith(compareBy(queueOrder) { status -> status.download })
+    val statusesState = rememberDownloadStatusesState()
+    // Leaves out progress, so a status tick that only moves bytes doesn't recompose the screen. Rows read their own progress.
+    val shelf by remember(statusesState) {
+        derivedStateOf {
+            statusesState.value?.values?.map { status -> ShelfEntry(status.download, status.fill == Fill.DONE) }
+        }
     }
-    val doneGroups = remember(statuses) {
-        statuses.orEmpty().values
-            .filter { status -> status.fill == Fill.DONE }
-            .sortedWith(compareBy(shelfOrder) { status -> status.download })
-            .groupBy { status ->
-                val seriesId = status.download.item.seriesId
+    val queueItems = remember(shelf) {
+        shelf.orEmpty().filter { entry -> !entry.done }.map { entry -> entry.download }.sortedWith(queueOrder)
+    }
+    val doneGroups = remember(shelf) {
+        shelf.orEmpty().filter { entry -> entry.done }.map { entry -> entry.download }
+            .sortedWith(shelfOrder)
+            .groupBy { download ->
+                val seriesId = download.item.seriesId
                 if (seriesId != null) "h-$seriesId" else "h-movies"
             }
-    }
-    val storage by produceState("", statuses) {
-        val (buffered, free, others) = withContext(Dispatchers.IO) {
-            Triple(media.bufferedBytes(), media.freeBytes(), media.otherAccountsBytes())
-        }
-        val downloaded = statuses.orEmpty().values.sumOf { status -> status.bytes }
-        var text = "Downloads ${formatBytes(downloaded)}"
-        if (others > 0) text += " · other accounts ${formatBytes(others)}"
-        text += " · buffer ${formatBytes(buffered)} of ${App.prefs.cacheLimitGb} GB · ${formatBytes(free)} free"
-        value = text
     }
     val scope = rememberCoroutineScope()
     var deletingSeries by remember { mutableStateOf<Pair<String, List<BaseItemDto>>?>(null) }
@@ -1806,13 +1855,13 @@ fun DownloadsScreen(modifier: Modifier, push: (Screen) -> Unit, pop: () -> Unit)
     }
     Column(modifier.fillMaxSize()) {
         Bar("Downloads", pop)
-        Text(storage, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        StorageLine(media, statusesState, shelf)
         if (media.storageMissing) Text("SD card not available. Downloads wait for it; restart the app after inserting it.",
             Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
-        if (statuses != null && queueItems.isEmpty() && doneGroups.isEmpty()) Empty("Nothing downloaded. Use ⋮ on an episode or a series, or long-press a movie.")
+        if (shelf != null && queueItems.isEmpty() && doneGroups.isEmpty()) Empty("Nothing downloaded. Use ⋮ on an episode or a series, or long-press a movie.")
         else LazyColumn {
             if (queueItems.isNotEmpty()) {
-                item(key = "h-queue") {
+                item(key = "h-queue", contentType = "header") {
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -1821,31 +1870,36 @@ fun DownloadsScreen(modifier: Modifier, push: (Screen) -> Unit, pop: () -> Unit)
                     ) {
                         Text("Queue", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                         if (queueItems.size >= 2) {
-                            val anyActive = queueItems.any { it.fill == Fill.RUNNING || it.fill == Fill.QUEUED }
+                            val anyActive = queueItems.any { download -> !download.paused }
                             if (anyActive) {
                                 TextButton(onClick = {
                                     scope.launch(Dispatchers.IO) {
-                                        val ordered = queueItems.filter { it.fill == Fill.QUEUED } + queueItems.filter { it.fill == Fill.RUNNING }
-                                        for (s in ordered) media.pauseDownload(s.download.item.id.toString())
+                                        // The running one last: pausing it first would start the next one in the queue.
+                                        val (running, waiting) = queueItems.filter { download -> !download.paused }
+                                            .map { download -> download.item.id.toString() }
+                                            .partition { id -> statusesState.value?.get(id)?.fill == Fill.RUNNING }
+                                        for (id in waiting + running) media.pauseDownload(id)
                                     }
                                 }) { Text("Pause all") }
                             } else {
                                 TextButton(onClick = {
                                     scope.launch(Dispatchers.IO) {
-                                        for (s in queueItems) media.startDownload(s.download.item, s.download.auto)
+                                        for (download in queueItems) media.startDownload(download.item, download.auto)
                                     }
                                 }) { Text("Resume all") }
                             }
                         }
                     }
                 }
-                items(queueItems, key = { it.download.item.id }) { status -> DownloadRow("h-queue", status, media, push) }
+                items(queueItems, key = { it.item.id }, contentType = { "row" }) { download ->
+                    DownloadRow("h-queue", download, statusesState, media, push)
+                }
             }
             for ((group, groupItems) in doneGroups) {
-                val first = groupItems.first().download.item
+                val first = groupItems.first().item
                 val seriesId = first.seriesId
                 val title = if (seriesId != null) first.seriesName.orEmpty() else "Movies"
-                item(key = group) {
+                item(key = group, contentType = "header") {
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -1860,13 +1914,15 @@ fun DownloadsScreen(modifier: Modifier, push: (Screen) -> Unit, pop: () -> Unit)
                                 .then(if (seriesId != null) Modifier.clickable { push(Screen.Series(seriesId.toString(), title)) } else Modifier),
                         )
                         if (seriesId != null && groupItems.size >= 2) {
-                            TextButton(onClick = { deletingSeries = Pair(title, groupItems.map { it.download.item }) }) {
+                            TextButton(onClick = { deletingSeries = Pair(title, groupItems.map { it.item }) }) {
                                 Text("Delete all")
                             }
                         }
                     }
                 }
-                items(groupItems, key = { it.download.item.id }) { status -> DownloadRow(group, status, media, push) }
+                items(groupItems, key = { it.item.id }, contentType = { "row" }) { download ->
+                    DownloadRow(group, download, statusesState, media, push)
+                }
             }
         }
     }

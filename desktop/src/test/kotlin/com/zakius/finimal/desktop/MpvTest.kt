@@ -1,5 +1,7 @@
 package com.zakius.finimal.desktop
 
+import androidx.compose.ui.unit.IntSize
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -34,6 +36,31 @@ class MpvTest {
         }
     }
 
+    @Test fun aSmallVideoIsNotEnlargedToTheCanvas() {
+        val mpv = Mpv(mapOf("ao" to "null"))
+        try {
+            mpv.resize(1280, 960)
+            mpv.load("av://lavfi:testsrc=duration=10:size=320x180:rate=25", 0.0)
+            waitFor(what = "a frame at the video's size") { mpv.frame?.width == 320 }
+            assertEquals(240, mpv.frame?.height)
+        } finally {
+            mpv.close()
+        }
+    }
+
+    @Test fun renderSizeKeepsTheCanvasShapeWithoutEnlargingTheVideo() {
+        fun size(canvasW: Int, canvasH: Int, videoW: Int, videoH: Int, subtitles: Boolean = false) =
+            renderSize(canvasW, canvasH, videoW, videoH, subtitles)
+        assertEquals(IntSize(1920, 1080), size(3840, 2160, 1920, 1080))
+        assertEquals(IntSize(1920, 1080), size(3840, 2160, 1920, 800), "bars above and below")
+        assertEquals(IntSize(1280, 720), size(3840, 2160, 960, 720), "bars at the sides")
+        assertEquals(IntSize(1280, 696), size(3840, 2088, 1237, 696), "uneven canvas")
+        assertEquals(IntSize(1920, 1080), size(1920, 1080, 3840, 2160), "a larger video shrinks to the canvas")
+        assertEquals(IntSize(3840, 2160), size(3840, 2160, 0, 0), "unknown video size")
+        assertEquals(IntSize(1920, 1080), size(3840, 2160, 854, 480, subtitles = true), "subtitles stay sharp")
+        assertEquals(IntSize(1280, 720), size(1280, 720, 854, 480, subtitles = true), "never above the canvas")
+    }
+
     @Test fun closingUnderLoadIsSafe() {
         repeat(15) { round ->
             val mpv = Mpv(mapOf("ao" to "null"))
@@ -62,6 +89,64 @@ class MpvTest {
             mpv.load("av://lavfi:testsrc=duration=10:size=64x48:rate=10", 6.0)
             waitFor(what = "the position") { mpv.loaded && mpv.position >= 5.9 }
             assertTrue(mpv.position < 9, "position ${mpv.position}")
+        } finally {
+            mpv.close()
+        }
+    }
+
+    /**
+     * tracks.mkv was made with:
+     * ffmpeg -f lavfi -i testsrc=duration=1:size=64x48:rate=5 -f lavfi -i anullsrc=r=8000:cl=stereo:d=1
+     * -f lavfi -i anullsrc=r=48000:cl=5.1:d=1 -i one-line.srt -map 0 -map 1 -map 2 -map 3 -c:v ffv1 -c:a flac -c:s srt
+     * -metadata:s:a:0 language=eng -metadata:s:a:0 title='Director "cut"' -metadata:s:a:1 language=jpn
+     * -metadata:s:s:0 language=pol -metadata:s:s:0 title='Pełne napisy' -disposition:a:0 default tracks.mkv
+     */
+    @Test fun readsEveryFieldOfTheTrackList() {
+        val clip = File.createTempFile("tracks", ".mkv")
+        val subtitle = File.createTempFile("added", ".srt")
+        javaClass.getResourceAsStream("/tracks.mkv")!!.use { input -> clip.outputStream().use { input.copyTo(it) } }
+        subtitle.writeText("1\n00:00:00,000 --> 00:00:01,000\nHello\n")
+        val mpv = Mpv(mapOf("ao" to "null", "sid" to "no"))
+        try {
+            assertEquals(emptyList(), mpv.tracks(), "nothing loaded")
+            mpv.load(clip.path, 0.0)
+            waitFor(what = "the file") { mpv.loaded }
+            mpv.command("sub-add", subtitle.path, "select", "Dodane świeżo", "ger")
+            waitFor(what = "the added subtitle") { mpv.tracks().any { it.title == "Dodane świeżo" && it.selected } }
+            val fields = mpv.tracks().map { listOf(it.id, it.type, it.language, it.title, it.selected, it.channels, it.fileIndex) }
+            val expected = listOf(
+                listOf("1", "video", null, null, true, null, 0),
+                listOf("1", "audio", "eng", "Director \"cut\"", true, 2, 1),
+                listOf("2", "audio", "jpn", null, false, 6, 2),
+                listOf("1", "sub", "pol", "Pełne napisy", false, null, 3),
+                listOf("2", "sub", "ger", "Dodane świeżo", true, null, null),
+            )
+            assertEquals(expected, fields)
+        } finally {
+            mpv.close()
+            clip.delete()
+            subtitle.delete()
+        }
+    }
+
+    @Test fun cachedUntilGrowsInHalfSecondSteps() {
+        val mpv = Mpv(mapOf("ao" to "null", "cache" to "no", "demuxer-readahead-secs" to "1"))
+        try {
+            mpv.load("av://lavfi:sine=duration=20", 0.0)
+            val seen = mutableListOf(0.0)
+            waitFor(what = "the cache to grow") {
+                // Sampled faster than packets arrive, so an unthrottled value would show its small steps.
+                repeat(50) {
+                    val now = mpv.cachedUntil
+                    if (now != seen.last()) seen += now
+                    Thread.sleep(1)
+                }
+                seen.last() >= 4
+            }
+            val steps = seen.zipWithNext { a, b -> b - a }
+            assertTrue(steps.all { it >= 0.5 }, "cachedUntil went through $seen")
+            mpv.command("stop")
+            waitFor(what = "the reset") { mpv.cachedUntil == 0.0 }
         } finally {
             mpv.close()
         }

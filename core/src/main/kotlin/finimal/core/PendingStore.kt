@@ -3,6 +3,7 @@ package finimal.core
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
@@ -97,10 +98,13 @@ class PendingStore(private val file: File) {
  * Writes through a temp file and an atomic rename, so a crash or power loss leaves the old or the new file, never half
  * of one. Pass [sync] = false for disposable caches that don't need an fsync stall.
  */
-fun File.writeAtomically(text: String, sync: Boolean = true) {
+fun File.writeAtomically(text: String, sync: Boolean = true) = writeAtomically(sync) { out -> out.write(text.toByteArray()) }
+
+/** The same for content that [write] streams. When [write] throws, the old file stays. */
+fun File.writeAtomically(sync: Boolean = true, write: (OutputStream) -> Unit) {
     val tmp = File("$path.tmp")
     FileOutputStream(tmp).use { out ->
-        out.write(text.toByteArray())
+        write(out)
         if (sync) out.fd.sync()
     }
     tmp.moveOver(this)

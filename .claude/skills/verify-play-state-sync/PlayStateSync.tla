@@ -70,7 +70,7 @@ Record(st) ==
     /\ pending' = [pending EXCEPT ![cur] = st]
     /\ latest' = [latest EXCEPT ![cur] = IF st.t > @ THEN st.t ELSE @]
 
-\* PendingStore.confirm and confirmAll (PendingStore.kt:57, :76): remove the entry only if it is still that state.
+\* PendingStore.confirm and confirmAll (PendingStore.kt:58, :77): remove the entry only if it is still that state.
 Confirm(p, u, st) == IF p[u] = st THEN [p EXCEPT ![u] = None] ELSE p
 
 \* shouldPush (PlayState.kt:51): newer LastPlayedDate wins; a server state without a date never wins.

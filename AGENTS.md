@@ -4,7 +4,7 @@ A Jellyfin client for Android, Linux and Windows. Read [docs/design.md](docs/des
 
 ## Building and testing
 
-- `tools/gradle-in-container.sh <gradle tasks>` builds in a container the way CI does (`--continue :core:test :desktop:test assembleDebug`), one build at a time across checkouts. Its header names the one test that fails there anyway.
+- `tools/gradle-in-container.sh <gradle tasks>` builds in a container the way CI does (`--continue :core:test :desktop:test assembleDebug`), one build at a time across checkouts. Its header names the tests that fail there anyway.
 - Test against the throwaway test Jellyfin on `localhost:8097`. The server on `:8096` is the maintainer's real one: never point the app or a test at it.
 - To prove a change in the real app, use the `verify-finimal` skill in `.claude/skills/`.
 

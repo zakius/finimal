@@ -80,21 +80,18 @@ object AppCache {
         localChanges: Int = App.localChangesCount,
         fetchedAtMs: Long = System.currentTimeMillis(),
     ) {
+        // Grouped before taking the lock, which the UI thread waits for.
+        val bySeason = if (key.size == 4 && key[3] == "episodes") list.groupBy { it.seasonId } else emptyMap()
         synchronized(lock) {
             val existing = lists[key]
             if (!fromNetwork && existing != null && existing.fromNetwork) return
             lists[key] = ListEntry(list, fromNetwork, fetchedAtMs, localChanges)
-            if (key.size == 4 && key[3] == "episodes") {
-                val base = key[0]
-                val user = key[1]
-                val bySeason = list.groupBy { it.seasonId }
-                for ((seasonId, eps) in bySeason) {
-                    if (seasonId == null) continue
-                    val seasonKey = listOf(base, user, seasonId.toString())
-                    val prevSeason = lists[seasonKey]
-                    if (!fromNetwork && prevSeason != null && prevSeason.fromNetwork) continue
-                    lists[seasonKey] = ListEntry(eps, fromNetwork, fetchedAtMs, localChanges)
-                }
+            for ((seasonId, eps) in bySeason) {
+                if (seasonId == null) continue
+                val seasonKey = listOf(key[0], key[1], seasonId.toString())
+                val prevSeason = lists[seasonKey]
+                if (!fromNetwork && prevSeason != null && prevSeason.fromNetwork) continue
+                lists[seasonKey] = ListEntry(eps, fromNetwork, fetchedAtMs, localChanges)
             }
         }
     }
@@ -130,17 +127,23 @@ object AppCache {
             best?.items
         } ?: return null
 
+        val pending = if (!unplayed || App.pendingLoadedEmpty()) emptyMap() else App.pending.all()
+        fun isPlayed(item: BaseItemDto): Boolean {
+            val local = if (pending.isEmpty()) null else pending[item.id.toString()]
+            return if (local != null) local.played else item.userData?.played == true
+        }
+
         val trimmed = query.trim()
         if (trimmed.isNotEmpty()) {
             val matches = source.filterTo(ArrayList()) {
-                it.name?.contains(trimmed, ignoreCase = true) == true && (!unplayed || it.localState().first?.played != true)
+                it.name?.contains(trimmed, ignoreCase = true) == true && (!unplayed || !isPlayed(it))
             }
             matches.sortWith(compareByDescending<BaseItemDto> { it.name?.startsWith(trimmed, ignoreCase = true) == true }
                 .then(byName))
             return matches
         }
 
-        val filtered = if (unplayed) source.filter { it.localState().first?.played != true } else source
+        val filtered = if (unplayed) source.filter { !isPlayed(it) } else source
         return when (sort) {
             Sort.NAME -> filtered.sortedWith(byName)
             Sort.ADDED -> {
@@ -282,7 +285,12 @@ object AppCache {
         val (base, user) = accountPrefix()
         val key = listOf("libs-disk", base, user, libraryIds)
         launchSpeculative(key) {
-            val posterUrls = ArrayList<String>(24)
+            fun prefetchPosters(urls: List<String>) {
+                if (urls.isNotEmpty() && generation.get() == gen) {
+                    App.platform.prefetchImages(urls, diskOnly = App.platform.isMetered)
+                }
+            }
+            val otherPosters = ArrayList<String>()
             for ((index, id) in libraryIds.take(4).withIndex()) {
                 if (generation.get() != gen) return@launchSpeculative
                 val sort = App.prefs.librarySort(id)
@@ -292,17 +300,15 @@ object AppCache {
                 val list = existing?.items ?: ListSnapshots.read(cacheKey)?.also { disk ->
                     if (generation.get() == gen) putList(cacheKey, disk, fromNetwork = false)
                 }
-                if (list != null) {
-                    val limit = if (index == 0) 15 else 6
-                    for (item in list.take(limit)) {
-                        if (posterUrls.size >= 24) break
-                        App.server.imageUrl(item)?.let { posterUrls += it }
-                    }
+                if (list == null) continue
+                if (index == 0) {
+                    // The likeliest library to open: its posters don't wait for the other lists to be read.
+                    prefetchPosters(list.take(15).mapNotNull { App.server.imageUrl(it) })
+                } else {
+                    otherPosters += list.take(6).mapNotNull { App.server.imageUrl(it) }
                 }
             }
-            if (posterUrls.isNotEmpty() && generation.get() == gen) {
-                App.platform.prefetchImages(posterUrls, diskOnly = App.platform.isMetered)
-            }
+            prefetchPosters(otherPosters.take(9))
         }
     }
 

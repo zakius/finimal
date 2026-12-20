@@ -55,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -74,6 +75,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.zakius.finimal.App
 import com.zakius.finimal.AppCache
@@ -731,7 +733,9 @@ private fun VideoSurface(
                 }
         ) {
             Canvas(Modifier.fillMaxSize().onSizeChanged { size -> mpv.resize(size.width, size.height) }) {
-                mpv.frame?.let { drawImage(it) }
+                // A frame can be smaller than the canvas (see renderSize). Low is bilinear, which is all enlarging needs:
+                // Medium only adds mipmaps, for shrinking.
+                mpv.frame?.let { drawImage(it, dstSize = IntSize(size.width.toInt(), size.height.toInt()), filterQuality = FilterQuality.Low) }
             }
 
             val overlayText = overlay

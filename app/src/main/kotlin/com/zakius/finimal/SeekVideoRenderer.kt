@@ -26,14 +26,20 @@ class SeekVideoRenderer(builder: Builder) : MediaCodecVideoRenderer(builder) {
     }
 }
 
-/** Whether any NAL unit in the Annex B sample `data[0, end)` may be referred to; true when it holds none. */
+/**
+ * Whether another frame may refer to the Annex B sample `data[0, end)`; true when it holds no NAL unit. The first slice
+ * settles it, since all slices of a picture are referred to or none is (H.264 7.4.1), so the payload is never scanned.
+ */
 private fun isDependedOn(data: ByteBuffer, end: Int): Boolean {
     var found = false
     var i = 0
     // Emulation prevention keeps 00 00 01 out of NAL unit payloads, so each one starts a unit.
     while (i + 3 < end) {
         if (data.get(i) == 0.toByte() && data.get(i + 1) == 0.toByte() && data.get(i + 2) == 1.toByte()) {
-            if (NalUnitUtil.isH264NalUnitDependedOn(data.get(i + 3))) return true
+            val header = data.get(i + 3)
+            if (NalUnitUtil.isH264NalUnitDependedOn(header)) return true
+            val type = header.toInt() and 0x1F
+            if (type in 1..5) return false // a slice
             found = true
             i += 3
         } else {

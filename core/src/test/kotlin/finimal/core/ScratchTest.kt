@@ -362,4 +362,74 @@ class ScratchTest {
         }
         assertContentEquals(content, out.toByteArray())
     }
+
+    @Test fun bytesCountsAShortLastChunk() {
+        File(onDisk(0, 2), "16").writeBytes(slice(16 * chunk))
+        assertEquals(2L * chunk + 1234, entry().bytes())
+    }
+
+    @Test fun downloadWakesOncePerChunkNotPerRead() {
+        bytesPerSecond = 1024 * 1024
+        val e = entry()
+        val progress = ArrayList<Long>()
+        var waits = 0L
+        val downloader = thread {
+            e.download { bytes, _ -> progress += bytes }
+            val threads = java.lang.management.ManagementFactory.getThreadMXBean()
+            waits = threads.getThreadInfo(Thread.currentThread().threadId()).waitedCount
+        }
+        downloader.join(20_000)
+        assertTrue(e.complete)
+        assertEquals(progress.sorted().distinct(), progress)
+        // 17 chunks arrive in 8 KB writes, about 130 of them.
+        assertTrue(waits in 1..40, "waited $waits times")
+    }
+
+    @Test fun downloadIsCompleteOnlyWithEveryChunkInPlace() {
+        entry().download()
+        val names = File(dir, "k").list().orEmpty().toSet()
+        assertEquals((0..16).map { "$it" }.toSet() + "length", names)
+    }
+
+    @Test fun failureToStoreAChunkFreesSpaceAndFetchesItAgain() {
+        val e = entry()
+        val blocker = File(dir, "k/3")
+        File(blocker, "x").mkdirs()
+        var asked = 0
+        scratch.onStorageFull = {
+            asked++
+            blocker.deleteRecursively()
+        }
+        e.download()
+        assertEquals(1, asked)
+        reopen()
+        entry()
+        get().use { r -> assertContentEquals(content, r.body.bytes()) }
+    }
+
+    @Test fun failureToStoreAChunkFailsTheDownload() {
+        val e = entry()
+        File(dir, "k/3/x").mkdirs()
+        assertFailsWith<StorageError> { e.download() }
+        assertFalse(e.complete)
+    }
+
+    @Test fun deleteLeavesNothingBehind() {
+        entry().download()
+        assertTrue(scratch.delete("k"))
+        assertEquals(emptyList(), dir.list().orEmpty().toList())
+        assertEquals(0, entry().bytes())
+    }
+
+    @Test fun leftoverTrashIsHiddenAndRemovedAtStart() {
+        onDisk(0)
+        val trash = File(dir, ".deleting-old-1")
+        File(trash, "sub").mkdirs()
+        assertEquals(listOf("k"), scratch.keys())
+        reopen()
+        val deadline = System.currentTimeMillis() + 5_000
+        while (trash.exists() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertFalse(trash.exists())
+        assertTrue(File(dir, "k/0").exists())
+    }
 }

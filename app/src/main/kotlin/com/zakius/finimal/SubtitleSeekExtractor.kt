@@ -60,7 +60,10 @@ class SubtitleSeekExtractor(parsers: SubtitleParser.Factory, ass: AssHandler, sh
         return Extractor.RESULT_SEEK
     }
 
-    override fun release() = mkv.release()
+    override fun release() {
+        mkv.release()
+        mkv.releaseInflater()
+    }
 
     override fun getUnderlyingImplementation(): Extractor = mkv
 }

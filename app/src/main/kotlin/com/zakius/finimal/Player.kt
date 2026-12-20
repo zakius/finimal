@@ -17,6 +17,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
+import android.widget.Toast
 import java.util.Locale
 import java.util.UUID
 import androidx.compose.foundation.layout.size
@@ -28,6 +29,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import org.jellyfin.sdk.model.api.LocationType
 import org.jellyfin.sdk.model.api.MediaSourceInfo
+import org.jellyfin.sdk.model.api.MediaStream
 import org.jellyfin.sdk.model.api.MediaStreamType
 import finimal.core.ResumeGuard
 import androidx.activity.compose.BackHandler
@@ -68,6 +70,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.LongState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -77,6 +80,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import org.jellyfin.sdk.model.api.MediaSegmentType
@@ -140,6 +144,7 @@ import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
@@ -162,6 +167,8 @@ private var carried: Pair<Boolean, Boolean>? = null
 // Material icons that material-icons-core lacks. The extended icon set would add thousands of classes for six paths.
 private fun icon(name: String, path: String) = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
     .addPath(addPathNodes(path), fill = SolidColor(Color.Black)).build()
+private val PlayerDarkColors = darkColorScheme()
+
 private val PauseIcon = icon("Pause", "M6,19h4V5H6v14zm8,-14v14h4V5h-4z")
 private val RewindIcon = icon("FastRewind", "M11,18V6l-8.5,6 8.5,6zm0.5,-6l8.5,6V6l-8.5,6z")
 private val ForwardIcon = icon("FastForward", "M4,18l8.5,-6L4,6v12zm9,-12v12l8.5,-6L13,6z")
@@ -369,6 +376,43 @@ private fun Playback(
     // and the stop from an earlier direct-play player can't end the transcode that replaced it.
     val playSession = remember(player) { UUID.randomUUID().toString() }
 
+    val sideload = transcoding || localPlaylist != null
+    val sideloadStreams = remember(item, sideload) { sideloadedSubs(item, sideload).filter { subtitleMime(it) != null } }
+    // What the player has open: Media3 can't add a subtitle file to an item it has already loaded.
+    var streamUrl by remember(player) { mutableStateOf<String?>(null) }
+    var attached by remember(player) { mutableStateOf(emptySet<Int>()) }
+    // A subtitle chosen in the menu that the player doesn't have yet.
+    var picked by remember(player) { mutableStateOf<MediaStream?>(null) }
+    // The tracks to select once a reload has read them, since a track's identity changes with the files around it.
+    var reselect by remember(player) { mutableStateOf<Reselect?>(null) }
+
+    suspend fun openWithSubtitles(url: String, startMs: Long, defaultSub: Int?) {
+        val subs = Media.fetchedSubtitles(item, sideloadStreams)
+        player.setMediaItem(mediaItem(url, subs, defaultSub), startMs)
+        streamUrl = url
+        attached = subs.keys.map { it.index }.toSet()
+    }
+
+    /** Loads the item again at the same spot with every fetched subtitle file, showing [stream]. */
+    suspend fun attachAndShow(stream: MediaStream) {
+        val url = streamUrl ?: return
+        // No audio is selected yet when a reload interrupts another one.
+        val audio = selectedFormat(player, C.TRACK_TYPE_AUDIO)?.let(::trackId) ?: reselect?.audio
+        openWithSubtitles(url, player.currentPosition, stream.index)
+        reselect = Reselect(audio, sideloadedId(stream))
+        player.prepare()
+    }
+
+    LaunchedEffect(picked) {
+        val stream = picked ?: return@LaunchedEffect
+        if (Media.fetchSubtitle(item, stream) != null) {
+            attachAndShow(stream)
+        } else {
+            Toast.makeText(context, "Couldn't load these subtitles", Toast.LENGTH_SHORT).show()
+        }
+        picked = null
+    }
+
     LaunchedEffect(next?.id) {
         val upcoming = next ?: return@LaunchedEffect
         delay(2_000)
@@ -380,42 +424,16 @@ private fun Playback(
         if (online && segments.isEmpty()) {
             launch { segments = catching { AppCache.fetchOrJoinSegments(id) }.getOrDefault(emptyList()) }
         }
-        val sideload = transcoding || localPlaylist != null
-        val sideloadStreams = sideloadedSubs(item, sideload)
         val prewarm = if (!transcoding && localPlaylist == null && sideloadStreams.isNotEmpty()) {
             withContext(Dispatchers.IO) { Media.prewarmRead(item) }
         } else {
             null
         }
-        val streams = sideloadStreams.associateBy { it.index }
-        val startSub = startSubtitle(source, prefs.subtitle(seriesKey))?.index
-        fun mediaItem(url: String, subs: Map<Int, java.io.File>): MediaItem {
-            val subtitleConfigurations = subs.mapNotNull { (index, file) ->
-                val stream = streams[index] ?: return@mapNotNull null
-                val mime = when (file.extension) {
-                    "ass", "ssa" -> MimeTypes.TEXT_SSA
-                    "srt" -> MimeTypes.APPLICATION_SUBRIP
-                    "vtt" -> MimeTypes.TEXT_VTT
-                    else -> return@mapNotNull null
-                }
-                MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(file))
-                    .setMimeType(mime)
-                    .setLanguage(stream.language)
-                    .setLabel(stream.displayTitle)
-                    .setId("ext${stream.index}")
-                    // A file has none of the stream's flags, and Media3 only picks a text track flagged default or in a
-                    // preferred language. Without this, a transcode starts with subtitles off until a language is remembered.
-                    .setSelectionFlags(if (stream.index == startSub) C.SELECTION_FLAG_DEFAULT else 0)
-                    .build()
-            }
-            return MediaItem.Builder()
-                .setUri(url)
-                .setSubtitleConfigurations(subtitleConfigurations)
-                .build()
-        }
-        val fetch = if (sideloadStreams.isEmpty()) null else App.platform.scope.async { Media.fetchSubtitles(item, sideload) }
-        val url = try {
-            val subs = if (fetch == null) emptyMap() else withTimeoutOrNull(SUBTITLE_WAIT_MS) { fetch.await() } ?: emptyMap()
+        val startIndex = startSubtitle(source, prefs.subtitle(seriesKey))?.index
+        val startSub = sideloadStreams.firstOrNull { it.index == startIndex }
+        try {
+            // Only the subtitle shown from the start is worth waiting for. The others are fetched during playback.
+            if (startSub != null) withTimeoutOrNull(SUBTITLE_WAIT_MS) { Media.fetchSubtitle(item, startSub) }
             val audioIndex = prefs.audioLang(seriesKey)?.let { audioIndex(source, it) }
             val url = if (transcoding) {
                 val burnIn = burnInIndex(source, prefs.subtitle(seriesKey))
@@ -445,23 +463,23 @@ private fun Playback(
             }
             player.trackSelectionParameters = trackParams.build()
             player.setPlaybackSpeed(sessionSpeed)
-            player.setMediaItem(mediaItem(url, subs), startMs)
+            openWithSubtitles(url, startMs, startIndex)
             player.prepare()
             player.play()
             launch { App.server.reportStart(id, sourceId, startMs * TICKS_PER_MS, transcoding, playSession) }
-            if (subs.isNotEmpty()) return@LaunchedEffect
-            url
         } finally {
             prewarm?.close()
         }
         // On a slow link a typeset track (10+ MB) takes longer than the wait. Add it when it lands instead of playing
-        // the whole episode without it.
-        val late = fetch?.await().orEmpty()
-        val playing = player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY
-        if (late.isNotEmpty() && playing) {
-            player.setMediaItem(mediaItem(url, late), player.currentPosition)
-            player.prepare()
+        // the whole episode without it, unless the user has chosen other subtitles by then.
+        if (startSub != null && startSub.index !in attached && Media.fetchSubtitle(item, startSub) != null) {
+            val playing = player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY
+            val params = player.trackSelectionParameters
+            val userChose = picked != null || C.TRACK_TYPE_TEXT in params.disabledTrackTypes ||
+                params.overrides.values.any { it.type == C.TRACK_TYPE_TEXT }
+            if (playing && !userChose && startSub.index !in attached) attachAndShow(startSub)
         }
+        Media.fetchSubtitles(item, sideload)
     }
 
     fun runtimeTicks(): Long? {
@@ -505,6 +523,11 @@ private fun Playback(
 
             // With no decoder for the video at all, Media3 raises no error and plays the audio over black.
             override fun onTracksChanged(tracks: Tracks) {
+                val wanted = reselect
+                if (wanted != null && !tracks.isEmpty) {
+                    reselect = null
+                    selectTracks(player, tracks, wanted)
+                }
                 if (!transcoding && online &&
                     tracks.containsType(C.TRACK_TYPE_VIDEO) &&
                     !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true)
@@ -690,7 +713,13 @@ private fun Playback(
                 rotationLocked = !rotationLocked
                 activity.requestedOrientation = if (rotationLocked) ActivityInfo.SCREEN_ORIENTATION_LOCKED else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             },
-            onTracksChosen = { audio, sub -> prefs.setTracks(seriesKey, audio, sub) },
+            onTracksChosen = { audio, sub ->
+                picked = null
+                if (sub == SubtitleChoice.Off) reselect = null
+                prefs.setTracks(seriesKey, audio, sub)
+            },
+            unattachedSubs = if (streamUrl == null) emptyList() else sideloadStreams.filter { it.index !in attached },
+            onUnattachedSub = { picked = it },
         )
     }
 
@@ -817,6 +846,8 @@ private fun VideoSurface(
     rotationLocked: Boolean,
     onRotationLock: () -> Unit,
     onTracksChosen: (audio: String?, sub: SubtitleChoice?) -> Unit,
+    unattachedSubs: List<MediaStream>,
+    onUnattachedSub: (MediaStream) -> Unit,
 ) {
     val prefs = App.prefs
     val activity = LocalActivity.current!!
@@ -827,7 +858,8 @@ private fun VideoSurface(
     val bufferedState = remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(false) }
     var waiting by remember { mutableStateOf(true) }
-    var overlay by remember { mutableStateOf<String?>(null) }
+    // Gestures write this on every touch move, so only CenterOverlay may read it during composition.
+    val overlayState = remember { mutableStateOf<String?>(null) }
     var crop by remember { mutableStateOf(false) }
     var scrubTarget by remember { mutableStateOf<Long?>(null) }
     var lastInteraction by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -860,10 +892,12 @@ private fun VideoSurface(
             delay(250)
         }
     }
-    LaunchedEffect(overlay) {
-        if (overlay != null) {
-            delay(800)
-            overlay = null
+    LaunchedEffect(Unit) {
+        snapshotFlow { overlayState.value }.collectLatest { text ->
+            if (text != null) {
+                delay(800)
+                overlayState.value = null
+            }
         }
     }
     LaunchedEffect(resumedAt) {
@@ -883,7 +917,7 @@ private fun VideoSurface(
     fun seekBy(ms: Long) {
         player.seekTo(clamp(player.currentPosition + ms))
         val sign = if (ms > 0) "+" else "−"
-        overlay = "$sign${abs(ms) / 1000}s"
+        overlayState.value = "$sign${abs(ms) / 1000}s"
     }
     fun togglePlay() = if (player.isPlaying) player.pause() else player.play()
 
@@ -1027,7 +1061,7 @@ private fun VideoSurface(
                             }
                             if (nextCrop != crop) {
                                 crop = nextCrop
-                                overlay = if (crop) "Crop" else "Fit"
+                                overlayState.value = if (crop) "Crop" else "Fit"
                             }
                             event.changes.forEach { it.consume() }
                             continue
@@ -1044,7 +1078,7 @@ private fun VideoSurface(
                                 val deltaMs = target - startPos
                                 val sign = if (deltaMs / 1000 < 0) "−" else "+"
                                 scrubTarget = target
-                                overlay = "$sign${formatMs(abs(deltaMs))} · ${formatMs(target)} / ${formatMs(durationState.longValue)}"
+                                overlayState.value = "$sign${formatMs(abs(deltaMs))} · ${formatMs(target)} / ${formatMs(durationState.longValue)}"
                                 change.consume()
                             }
                             axis == 2 && !fullscreen && prefs.gestureFullscreen -> change.consume()
@@ -1058,14 +1092,14 @@ private fun VideoSurface(
                                         lastPercent = percent
                                         activity.window.attributes = activity.window.attributes.apply { screenBrightness = percent / 100f }
                                     }
-                                    overlay = "Brightness $percent%"
+                                    overlayState.value = "Brightness $percent%"
                                 } else {
                                     val v = (startVol + delta * maxVol).toInt().coerceIn(0, maxVol)
                                     if (v != lastVol) {
                                         lastVol = v
                                         audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0)
                                     }
-                                    overlay = "Volume $v / $maxVol"
+                                    overlayState.value = "Volume $v / $maxVol"
                                 }
                                 change.consume()
                             }
@@ -1088,12 +1122,8 @@ private fun VideoSurface(
     ) {
         AndroidView({ playerView }, Modifier.fillMaxSize())
 
-        MaterialTheme(colorScheme = darkColorScheme()) {
-            val overlayText = overlay
-            if (overlayText != null) {
-                Text(overlayText, color = Color.White, style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.align(Alignment.Center).background(Color(0x99000000), MaterialTheme.shapes.small).padding(12.dp))
-            }
+        MaterialTheme(colorScheme = PlayerDarkColors) {
+            CenterOverlay(overlayState, Modifier.align(Alignment.Center))
 
             if (fastHold) Text("2× ▶▶", color = Color.White, style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 24.dp).background(Color(0x99000000), MaterialTheme.shapes.small).padding(horizontal = 12.dp, vertical = 6.dp))
@@ -1127,7 +1157,7 @@ private fun VideoSurface(
                 if (next != null) onNext = { onPlay(next.id.toString()) }
                 Controls(
                     player, positionState, durationState, bufferedState, playing, fullscreen, transcoding, rotationLocked, title,
-                    onBack, onToggleFullscreen, onRotationLock, onTracksChosen, ::seekBy, onNext, skip,
+                    onBack, onToggleFullscreen, onRotationLock, onTracksChosen, unattachedSubs, onUnattachedSub, ::seekBy, onNext, skip,
                     onInteraction = { lastInteraction = System.currentTimeMillis() },
                     subtitleView = playerView.subtitleView,
                     chapters = chapters,
@@ -1151,6 +1181,13 @@ private fun VideoSurface(
 }
 
 @Composable
+private fun CenterOverlay(overlayState: State<String?>, modifier: Modifier = Modifier) {
+    val text = overlayState.value ?: return
+    Text(text, color = Color.White, style = MaterialTheme.typography.titleLarge,
+        modifier = modifier.background(Color(0x99000000), MaterialTheme.shapes.small).padding(12.dp))
+}
+
+@Composable
 private fun Controls(
     player: ExoPlayer,
     positionState: LongState,
@@ -1165,6 +1202,8 @@ private fun Controls(
     onToggleFullscreen: () -> Unit,
     onRotationLock: () -> Unit,
     onTracksChosen: (String?, SubtitleChoice?) -> Unit,
+    unattachedSubs: List<MediaStream>,
+    onUnattachedSub: (MediaStream) -> Unit,
     onSeek: (Long) -> Unit,
     onNext: (() -> Unit)?,
     skip: Skip?,
@@ -1281,13 +1320,14 @@ private fun Controls(
                             val groups = player.currentTracks.groups.filter { it.type == type && it.length > 0 }
                             val textOff = C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes ||
                                 player.currentTracks.groups.none { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
-                            if (type == C.TRACK_TYPE_TEXT && groups.isNotEmpty()) Choice("Off", textOff) {
+                            val unattached = if (type == C.TRACK_TYPE_TEXT) unattachedSubs else emptyList()
+                            if (type == C.TRACK_TYPE_TEXT && (groups.isNotEmpty() || unattached.isNotEmpty())) Choice("Off", textOff) {
                                 player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
                                 onTracksChosen(selectedLanguage(player, C.TRACK_TYPE_AUDIO), SubtitleChoice.Off)
                                 menu = false
                                 sub = null
                             }
-                            if (groups.isEmpty()) {
+                            if (groups.isEmpty() && unattached.isEmpty()) {
                                 DropdownMenuItem({ Text("No tracks") }, {}, enabled = false)
                             } else {
                                 groups.forEach { group ->
@@ -1307,6 +1347,15 @@ private fun Controls(
                                             menu = false
                                             sub = null
                                         }
+                                    }
+                                }
+                                unattached.forEach { stream ->
+                                    val format = Format.Builder().setLabel(stream.displayTitle).setLanguage(stream.language).build()
+                                    Choice(trackLabel(format).ifEmpty { "Track ${stream.index}" }, false) {
+                                        onTracksChosen(selectedLanguage(player, C.TRACK_TYPE_AUDIO), format.language?.let(SubtitleChoice::Language))
+                                        onUnattachedSub(stream)
+                                        menu = false
+                                        sub = null
                                     }
                                 }
                             }
@@ -1512,6 +1561,59 @@ private fun selectedTrackLabel(player: ExoPlayer, type: Int): String? {
     val group = player.currentTracks.groups.firstOrNull { it.type == type && it.isSelected } ?: return null
     val index = (0 until group.length).firstOrNull { group.isTrackSelected(it) } ?: return null
     return trackLabel(group.getTrackFormat(index)).ifEmpty { "Track ${index + 1}" }
+}
+
+private fun subtitleMime(stream: MediaStream) = when (subtitleExt(stream)) {
+    "ass", "ssa" -> MimeTypes.TEXT_SSA
+    "srt" -> MimeTypes.APPLICATION_SUBRIP
+    "vtt" -> MimeTypes.TEXT_VTT
+    else -> null
+}
+
+private fun sideloadedId(stream: MediaStream) = "ext${stream.index}"
+
+private fun mediaItem(url: String, subs: Map<MediaStream, java.io.File>, defaultSub: Int?): MediaItem {
+    val subtitleConfigurations = subs.map { (stream, file) ->
+        MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(file))
+            .setMimeType(subtitleMime(stream))
+            .setLanguage(stream.language)
+            .setLabel(stream.displayTitle)
+            .setId(sideloadedId(stream))
+            // A file has none of the stream's flags, and Media3 only picks a text track flagged default or in a
+            // preferred language. Without this, a transcode starts with subtitles off until a language is remembered.
+            .setSelectionFlags(if (stream.index == defaultSub) C.SELECTION_FLAG_DEFAULT else 0)
+            .build()
+    }
+    return MediaItem.Builder()
+        .setUri(url)
+        .setSubtitleConfigurations(subtitleConfigurations)
+        .build()
+}
+
+/** Track ids, as [trackId] gives them. */
+private class Reselect(val audio: String?, val subtitle: String)
+
+/** The track's id in its own file: Media3 puts an "n:" prefix before it when an item has subtitle files. */
+private fun trackId(format: Format) = format.id?.substringAfterLast(':')
+
+private fun selectTracks(player: ExoPlayer, tracks: Tracks, wanted: Reselect) {
+    val params = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+    for (group in tracks.groups) {
+        val id = when (group.type) {
+            C.TRACK_TYPE_AUDIO -> wanted.audio
+            C.TRACK_TYPE_TEXT -> wanted.subtitle
+            else -> null
+        } ?: continue
+        val index = (0 until group.length).firstOrNull { trackId(group.getTrackFormat(it)) == id } ?: continue
+        params.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+    }
+    player.trackSelectionParameters = params.build()
+}
+
+private fun selectedFormat(player: ExoPlayer, type: Int): Format? {
+    val group = player.currentTracks.groups.firstOrNull { it.type == type && it.isSelected } ?: return null
+    val index = (0 until group.length).firstOrNull { group.isTrackSelected(it) } ?: return null
+    return group.getTrackFormat(index)
 }
 
 private fun selectedSubtitle(player: ExoPlayer): SubtitleChoice? {
