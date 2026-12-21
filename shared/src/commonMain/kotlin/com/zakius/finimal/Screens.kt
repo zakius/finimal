@@ -294,12 +294,13 @@ private fun rememberImageRequest(url: String?): ImageRequest? {
     }
 }
 
-/** Loads the images of the next [ahead] items below the last visible one as the list scrolls. */
+/** Loads the images of the next [ahead] items below the last visible one as the list scrolls. A null [lastVisible] waits. */
 @Composable
-private fun PrefetchImages(list: List<BaseItemDto>, ahead: Int, width: Int, lastVisible: () -> Int) {
+private fun PrefetchImages(list: List<BaseItemDto>, ahead: Int, width: Int, lastVisible: () -> Int?) {
     LaunchedEffect(list, lastVisible) {
         var prefetchedThrough = -1
         snapshotFlow(lastVisible).collect { last ->
+            if (last == null) return@collect
             val end = (last + ahead).coerceAtMost(list.lastIndex)
             val start = (prefetchedThrough + 1).coerceAtLeast(last + 1)
             if (end <= prefetchedThrough || start > end) return@collect
@@ -1084,13 +1085,16 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
                 else -> "This library is empty"
             })
             else {
-                PrefetchImages(list, ahead = 18, width = 400) { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
                 val cellWidth = when {
                     App.tv -> 150.dp
                     smallestWidthDp() >= 600 -> 140.dp
                     else -> 110.dp
                 }
                 val limit by rememberGridFill(gridState)
+                // Not while the grid fills: the next posters load themselves a frame later, and each would be fetched twice.
+                PrefetchImages(list, ahead = 18, width = 400) {
+                    if (limit < Int.MAX_VALUE) null else gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+                }
                 LazyVerticalGrid(
                     GridCells.Adaptive(cellWidth),
                     Modifier.fillMaxSize().padding(8.dp),

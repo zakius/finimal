@@ -334,7 +334,7 @@ class Server {
     private class ImageUrls(val base: String?, val type: ImageType, val width: Int, sample: String) {
         private val beforeId = sample.substringBefore(ID_SLOT.toString())
         private val beforeTag = sample.substringAfter(ID_SLOT.toString()).substringBefore(TAG_SLOT)
-        private val afterTag = sample.substringAfter(TAG_SLOT)
+        private val afterTag = sample.substringAfterLast(TAG_SLOT)
 
         /** Null for a tag that would need escaping. Jellyfin's are hexadecimal. */
         fun url(id: UUID, tag: String): String? {
