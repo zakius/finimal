@@ -256,3 +256,13 @@ tasks.register<JavaExec>("interactionBench") {
     providers.gradleProperty("bench").orNull?.let { systemProperty("bench", it) }
     jvmArgs("-XX:CICompilerCount=2", "-Xms256m", "-Xmx256m", "-Djava.awt.headless=true")
 }
+
+tasks.register<JavaExec>("frameBench") {
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("com.zakius.finimal.desktop.FrameBenchKt")
+    providers.gradleProperty("rounds").orNull?.let { systemProperty("rounds", it) }
+    providers.gradleProperty("shots").orNull?.let { systemProperty("shots", it) }
+    jvmArgs("-XX:CICompilerCount=2", "-XX:ParallelGCThreads=2", "-XX:ConcGCThreads=1", "-Djava.awt.headless=true")
+    // A profiler, for example: -PbenchJvmArgs="-XX:StartFlightRecording=filename=/path/frames.jfr"
+    providers.gradleProperty("benchJvmArgs").orNull?.let { jvmArgs(it.split(" ")) }
+}

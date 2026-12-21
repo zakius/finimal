@@ -170,10 +170,18 @@ Rules:
 - Downloads and the buffer moved from Media3's cache to the scratch in 0.7. There is no migration: the old cache is deleted at start, and existing downloads fetch again.
 - A local Jellyfin server in Docker with sample media for end-to-end checks.
 
+## Smooth frames
+
+- Nothing the UI thread does for one frame may grow with the size of a library. A refresh keeps the objects of unchanged items (`keepUnchanged`), so only changed rows are drawn again; comparing, sorting and image prefetching run on other threads.
+- A just opened poster grid fills over a few frames (`rememberGridFill`): a wide window holds 60 posters, and the first row shows sooner when the rest follow.
+- Compose has no list prefetch on the desktop. `ListPrefetch` supplies one, so rows are composed between frames instead of in the frame that scrolls them in.
+- Measuring: `tools/gradle-in-container.sh :desktop:frameBench` drives the real screens against a fake server with 2,000 movies and prints the longest time each action holds the UI thread.
+
 ## Start-up
 
 - Release APKs embed the baseline profile at `assets/art-profile/baseline.prof` (`tools/release.sh`), so Android 15+ compiles the app when it is installed. `app/src/main/baseline-prof.txt` covers finimal and the libraries its launch and first list load run through; during release builds, third-party AAR profile rules are demoted from startup/AppImage flags to hot AOT (`HP`) so `base.art` stays small while Compose/Material/Media3 remain AOT-compiled in `base.odex`.
 - Cold start with a single logged-in account (or zero accounts) renders its first frame with lightweight Android Views (`FastStart.kt`: `LibrariesFastView` / `LoginFastView`) and hands off seamlessly to Compose `Root` on the first navigation action, keeping Compose, Material 3, OkHttp, and `kotlinx.serialization` off the cold-start critical path.
+- Shortly after the first frame, Android draws one hidden Compose screen (`MainActivity.warmCompose`) under the library list, so the first tap doesn't wait for hundreds of classes to load. The desktop does the same off-screen on a background thread (`ComposeHost.warmInBackground`), several times over, because its code also has to be compiled.
 - UI icons and fast-start geometric primitives (dividers, circular avatar backdrop, outlined borders, pill button) render through a 1.7 KB custom icon font (`finimal_icons.ttf`) so Frame 1 batches into a single HWUI `AtlasTextOp` shader instead of compiling multiple GPU shaders.
 - The Libraries list from the last visit is cached as a compact TSV snapshot alongside the JSON cache and read off the main thread at app start, so the first frame shows the libraries without loading `BaseItemDto` or `kotlinx.serialization`.
 - Only what the first frame needs runs before it. `androidx.startup.InitializationProvider` is removed completely (zero startup ContentProviders); `OkHttp`, `Media` scratch storage, WorkManager, `ProfileInstaller` (API < 35), the codec-list read, and queue kicks all initialize lazily or after `MainActivity`'s first frame (`App.afterFirstFrame`).
