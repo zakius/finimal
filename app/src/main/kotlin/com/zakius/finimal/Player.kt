@@ -123,6 +123,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.Util
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -886,11 +887,20 @@ private fun VideoSurface(
                 cached = withContext(Dispatchers.IO) { Media.cachedUntilMs(cacheKey, pos, dur) }
             }
             bufferedState.longValue = maxOf(player.bufferedPosition, cached)
-            playing = player.isPlaying
             waiting = player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_IDLE
-            if (controls && playing && System.currentTimeMillis() - lastInteraction > 3_000) controls = false
+            if (controls && player.isPlaying && System.currentTimeMillis() - lastInteraction > 3_000) controls = false
             delay(250)
         }
+    }
+    DisposableEffect(player) {
+        // Stays true while buffering, so the button neither flickers on a seek nor refuses to pause a stalled video.
+        fun update() { playing = !Util.shouldShowPlayButton(player) }
+        val listener = object : Player.Listener {
+            override fun onEvents(p: Player, events: Player.Events) = update()
+        }
+        update()
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
     }
     LaunchedEffect(Unit) {
         snapshotFlow { overlayState.value }.collectLatest { text ->
@@ -919,7 +929,7 @@ private fun VideoSurface(
         val sign = if (ms > 0) "+" else "−"
         overlayState.value = "$sign${abs(ms) / 1000}s"
     }
-    fun togglePlay() = if (player.isPlaying) player.pause() else player.play()
+    fun togglePlay() = if (playing) player.pause() else player.play()
 
     val activeSegment = segment
     val skip: Skip? = if (activeSegment == null || ended) {
