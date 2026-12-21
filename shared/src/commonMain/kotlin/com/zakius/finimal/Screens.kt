@@ -298,6 +298,22 @@ private fun rememberImageRequest(url: String?): ImageRequest? {
 /** A list, plus the refresh error when the list shown is an older copy because the refresh failed. */
 class Load(val result: Result<List<BaseItemDto>>?, val refreshError: Throwable?)
 
+/**
+ * [fetched], with every item that equals the one [shown] replaced by that very object, or [shown] itself when nothing
+ * changed. Compose tells rows apart by identity, so a refresh then redraws only the rows that changed. Comparing the
+ * lists on the UI thread also gets cheap: equal but separate items are compared field by field, over a hundred each.
+ */
+fun keepUnchanged(shown: List<BaseItemDto>?, fetched: List<BaseItemDto>): List<BaseItemDto> {
+    if (shown == null) return fetched
+    val byId = shown.associateBy { item -> item.id }
+    val merged = fetched.map { item ->
+        val old = byId[item.id]
+        if (old == item) old else item
+    }
+    val same = merged.size == shown.size && merged.indices.all { i -> merged[i] === shown[i] }
+    return if (same) shown else merged
+}
+
 @Composable
 private fun loadFresh(
     vararg keys: Any?,
@@ -350,10 +366,14 @@ private fun loadFresh(
                 }
                 val changesBefore = App.localChangesCount
                 val pushed = App.server.flush()
+                val shownItems = existingEntry?.items
                 val result = if (pushed != null && unreachable(pushed)) {
                     Result.failure(pushed)
                 } else {
-                    catching { block() }.onFailure { e ->
+                    catching {
+                        val fetched = block()
+                        withContext(Dispatchers.Default) { keepUnchanged(shownItems, fetched) }
+                    }.onFailure { e ->
                         if (e is InvalidStatusException && e.status == 401) App.server.expire()
                     }
                 }
@@ -362,9 +382,8 @@ private fun loadFresh(
                 when {
                     result.isSuccess -> {
                         val list = result.getOrThrow()
-                        val prevList = existingEntry?.items
                         AppCache.putList(cacheKey, list, fromNetwork = true, localChanges = changesBefore)
-                        if (persist) launch(Dispatchers.IO) { ListSnapshots.writeIfChanged(cacheKey, list, prevList) }
+                        if (persist) launch(Dispatchers.IO) { ListSnapshots.writeIfChanged(cacheKey, list, shownItems) }
                         last = Pair(k, result)
                     }
                     prev != null && prev.first == k && prev.second.isSuccess -> refreshError = result.exceptionOrNull()
