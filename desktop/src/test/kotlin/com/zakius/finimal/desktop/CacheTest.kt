@@ -20,7 +20,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import org.jellyfin.sdk.JellyfinOptions
 import org.jellyfin.sdk.api.client.extensions.imageApi
+import org.jellyfin.sdk.model.DeviceInfo
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ImageFormat
@@ -110,6 +112,8 @@ class CacheTest {
         App.platform = object : Platform by DesktopPlatform {
             override val appFiles = dir
             override val appCache = dir
+            // DesktopPlatform's would save a device id in the real settings.
+            override fun configure(options: JellyfinOptions.Builder) { options.deviceInfo = DeviceInfo("test", "test") }
             override val store = object : KeyValueStore {
                 override fun get(key: String) = values[key]
                 override fun keys() = values.keys.toSet()

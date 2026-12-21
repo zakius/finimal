@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import kotlin.math.ceil
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 private fun View.applySafeInsets(overscanH: Int, overscanV: Int) {
@@ -241,7 +242,7 @@ class LibrariesFastView(
         listContainer.removeAllViews()
         val pad = dp(20)
         // As tall as the row LibrariesScreen draws, whose line is 28sp. Otherwise the list shifts when Compose takes over.
-        val rowHeight = 2 * pad + TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 28f, resources.displayMetrics).roundToInt()
+        val rowHeight = 2 * pad + ceil(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 28f, resources.displayMetrics)).toInt()
         val dividerH = maxOf(1, dp(1))
         val tilePx = dp(16).toFloat()
         for (entry in list) {

@@ -29,6 +29,7 @@ import com.zakius.finimal.Platform
 import com.zakius.finimal.Root
 import com.zakius.finimal.Screen
 import com.zakius.finimal.Theme
+import finimal.core.catching
 import java.awt.Color
 import java.awt.GradientPaint
 import java.awt.image.BufferedImage
@@ -44,6 +45,8 @@ import javax.swing.SwingUtilities
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.swing.Swing
 import kotlinx.serialization.json.Json
+import org.jellyfin.sdk.JellyfinOptions
+import org.jellyfin.sdk.model.DeviceInfo
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemDtoQueryResult
 import org.jellyfin.sdk.model.api.BaseItemKind
@@ -190,7 +193,7 @@ private class Driver {
 
     fun <T> ui(action: () -> T): T {
         var result: Result<T>? = null
-        SwingUtilities.invokeAndWait { result = runCatching(action) }
+        SwingUtilities.invokeAndWait { result = catching(action) }
         return result!!.getOrThrow()
     }
 
@@ -274,6 +277,8 @@ fun main() {
         override val store = memory
         override val appFiles = dir
         override val appCache = dir
+        // DesktopPlatform's would save a device id in the real settings.
+        override fun configure(options: JellyfinOptions.Builder) { options.deviceInfo = DeviceInfo("bench", "bench") }
     }
     App.prefs.login("http://127.0.0.1:${server.address.port}", "token", UUID(8, 8).toString(), "Viewer")
     val shots = System.getProperty("shots")?.let { java.io.File(it) }
@@ -281,7 +286,11 @@ fun main() {
     ComposeHost.warmInBackground(DENSITY)
     println("warm-up: ${(threads.currentThreadCpuTime - cpuBefore) / 1_000_000} ms")
     val driver = Driver()
-    while (AppCache.getList(AppCache.listKey()) == null) driver.frame()
+    val deadline = System.nanoTime() + 30_000_000_000
+    while (AppCache.getList(AppCache.listKey()) == null) {
+        check(System.nanoTime() < deadline) { "the libraries didn't load" }
+        driver.frame()
+    }
     repeat(5) { driver.frame() }
     repeat((System.getProperty("rounds") ?: "12").toInt()) { round ->
         fun shot(name: String) { if (shots != null && round == 0) driver.picture(java.io.File(shots, "$name.png")); driver.frame() }
