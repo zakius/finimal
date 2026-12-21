@@ -30,6 +30,7 @@ import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposePanel
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalPlatformPrefetchScheduler
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -135,7 +136,7 @@ internal object ComposeHost {
         prepared = panel
     }
 
-    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, androidx.compose.ui.InternalComposeUiApi::class)
     fun mount(frame: JFrame, control: WindowControl, initialStack: List<Screen>?): () -> Unit {
         // A click during the warm-up frame waits for it (see [warmFrame]); the click would spend that time loading the same classes.
         mounting = true
@@ -146,7 +147,7 @@ internal object ComposeHost {
         val panel = ready ?: ComposePanel()
         panel.setContent {
             Theme {
-                CompositionLocalProvider(LocalWindow provides control) {
+                CompositionLocalProvider(LocalWindow provides control, LocalPlatformPrefetchScheduler provides ListPrefetch) {
                     Box(Modifier.fillMaxSize()) {
                         Root(
                             openDownloads = false,
