@@ -513,6 +513,12 @@ private fun Playback(
                 if (!isPlaying && player.playbackState == Player.STATE_READY) report()
             }
 
+            // A pause while buffering changes nothing for onIsPlayingChanged. Unreported, it would make leaving later look
+            // like a fresh stop, which could overwrite newer progress from another device.
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && player.playbackState == Player.STATE_BUFFERING) report()
+            }
+
             override fun onEvents(player: Player, events: Player.Events) = keepScreenOn()
 
             override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
