@@ -135,6 +135,7 @@ import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ImageType
+import org.jellyfin.sdk.model.api.UserItemDataDto
 import finimal.core.TICKS_PER_MS
 import kotlin.math.abs
 
@@ -873,6 +874,38 @@ fun LibrariesScreen(modifier: Modifier, push: (Screen) -> Unit) {
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * A library and a season as [LibraryScreen] and [SeasonScreen] draw them, with made-up items and no server. Both apps draw
+ * it unseen after start, so that the first tap or click finds the code loaded, and on the desktop compiled.
+ */
+@Composable
+fun WarmUpScreen() {
+    val items = remember {
+        List(6) { i ->
+            val id = java.util.UUID(0, i.toLong())
+            BaseItemDto(
+                id = id, type = BaseItemKind.MOVIE, name = "Title $i", productionYear = 1999, runTimeTicks = 60_000_000_000,
+                userData = UserItemDataDto(
+                    playbackPositionTicks = if (i == 0) 1L else 0L, playCount = 0, isFavorite = false, played = i == 1, key = "", itemId = id,
+                ),
+            )
+        }
+    }
+    Column {
+        Bar("Movies", {}) { BarMenu {} }
+        Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(true, {}, { Text("Name") })
+            FilterChip(false, {}, { Text("Unplayed") })
+        }
+        LazyVerticalGrid(GridCells.Fixed(6), Modifier.weight(1f)) {
+            items(items.size, key = { i -> items[i].id }) { i -> Poster(items[i], null, onClick = {}, onStartOver = {}, onChanged = {}) }
+        }
+        LazyColumn(Modifier.weight(1f)) {
+            items(items, key = { it.id }) { item -> EpisodeRow(item, onPlay = {}) }
         }
     }
 }
