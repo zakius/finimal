@@ -23,6 +23,7 @@ class MainActivity : ComponentActivity() {
     private var fastLibrariesView: LibrariesFastView? = null
     private var fastLoginView: LoginFastView? = null
     private var composeMounted = false
+    private var warmView: ComposeView? = null
 
     fun askNotifications() {
         if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -35,6 +36,7 @@ class MainActivity : ComponentActivity() {
         fastLibrariesView = null
         fastLoginView?.dispose()
         fastLoginView = null
+        removeWarmView()
         val state = mutableStateOf(openDownloadsFlag).also { openDownloadsState = it }
         setContent {
             Theme {
@@ -106,9 +108,16 @@ class MainActivity : ComponentActivity() {
         warm.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         warm.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         warm.setContent { Theme { WarmUpScreen() } }
-        val parent = shown.parent as ViewGroup
-        parent.addView(warm, 0)
-        parent.postDelayed({ parent.removeView(warm) }, 100)
+        warmView = warm
+        (shown.parent as ViewGroup).addView(warm, 0)
+        warm.postDelayed(::removeWarmView, 100)
+    }
+
+    // Also before mounting: setContent reuses a ComposeView it finds in the window, which would leave the app under the list.
+    private fun removeWarmView() {
+        val warm = warmView ?: return
+        warmView = null
+        (warm.parent as ViewGroup?)?.removeView(warm)
     }
 
     override fun onDestroy() {
