@@ -28,6 +28,7 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.Dispatcher
 import okhttp3.OkHttp
 import okio.Path.Companion.toOkioPath
@@ -153,14 +154,17 @@ class AndroidApp : Application(), Platform, SingletonImageLoader.Factory, Config
     override fun prefetchImages(urls: List<String>, diskOnly: Boolean) {
         val loader = SingletonImageLoader.get(this)
         val networkPolicy = if (diskOnly) CachePolicy.DISABLED else CachePolicy.ENABLED
+        // Not enqueue(), which starts every request on the UI thread.
         for (url in urls) {
-            loader.enqueue(
-                ImageRequest.Builder(this)
-                    .data(url)
-                    .size(Size.ORIGINAL)
-                    .networkCachePolicy(networkPolicy)
-                    .build()
-            )
+            scope.launch(Dispatchers.Default) {
+                loader.execute(
+                    ImageRequest.Builder(this@AndroidApp)
+                        .data(url)
+                        .size(Size.ORIGINAL)
+                        .networkCachePolicy(networkPolicy)
+                        .build()
+                )
+            }
         }
     }
     override suspend fun prefetchSubtitles(item: BaseItemDto) {

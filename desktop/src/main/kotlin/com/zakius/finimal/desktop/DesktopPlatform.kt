@@ -80,14 +80,17 @@ object DesktopPlatform : Platform {
         val ctx = PlatformContext.INSTANCE
         val loader = SingletonImageLoader.get(ctx)
         val networkPolicy = if (diskOnly) CachePolicy.DISABLED else CachePolicy.ENABLED
+        // Not enqueue(), which starts every request on the UI thread.
         for (url in urls) {
-            loader.enqueue(
-                ImageRequest.Builder(ctx)
-                    .data(url)
-                    .size(Size.ORIGINAL)
-                    .networkCachePolicy(networkPolicy)
-                    .build()
-            )
+            scope.launch(Dispatchers.Default) {
+                loader.execute(
+                    ImageRequest.Builder(ctx)
+                        .data(url)
+                        .size(Size.ORIGINAL)
+                        .networkCachePolicy(networkPolicy)
+                        .build()
+                )
+            }
         }
     }
 }

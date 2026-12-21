@@ -6,7 +6,9 @@ import com.zakius.finimal.DisplayState
 import com.zakius.finimal.KeyValueStore
 import com.zakius.finimal.ListSnapshots
 import com.zakius.finimal.Platform
+import com.zakius.finimal.Server
 import com.zakius.finimal.Sort
+import com.zakius.finimal.keepUnchanged
 import com.zakius.finimal.localDisplayState
 import finimal.core.PlayState
 import java.nio.file.Files
@@ -17,8 +19,13 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
+import org.jellyfin.sdk.JellyfinOptions
+import org.jellyfin.sdk.api.client.extensions.imageApi
+import org.jellyfin.sdk.model.DeviceInfo
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
+import org.jellyfin.sdk.model.api.ImageFormat
 import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.api.UserItemDataDto
 
@@ -105,6 +112,8 @@ class CacheTest {
         App.platform = object : Platform by DesktopPlatform {
             override val appFiles = dir
             override val appCache = dir
+            // DesktopPlatform's would save a device id in the real settings.
+            override fun configure(options: JellyfinOptions.Builder) { options.deviceInfo = DeviceInfo("test", "test") }
             override val store = object : KeyValueStore {
                 override fun get(key: String) = values[key]
                 override fun keys() = values.keys.toSet()
@@ -163,5 +172,35 @@ class CacheTest {
         assertEquals(listOf(watched), unplayed("a"))
         assertEquals(DisplayState(7, played = false, unsynced = true), watched.localDisplayState())
         assertEquals(DisplayState(0, played = true, unsynced = true), fresh.localDisplayState())
+    }
+
+    @Test fun aRefreshKeepsTheObjectsOfUnchangedItems() {
+        val a = movie("A")
+        val b = movie("B")
+        val shown = listOf(a, b)
+
+        assertSame(shown, keepUnchanged(shown, listOf(a.copy(), b.copy())))
+
+        val renamed = b.copy(name = "B2")
+        val added = movie("C")
+        val merged = keepUnchanged(shown, listOf(added, a.copy(), renamed))
+        assertEquals(listOf(added, a, renamed), merged)
+        assertSame(a, merged[1])
+
+        assertEquals(listOf(b, a), keepUnchanged(shown, listOf(b.copy(), a.copy())))
+        assertEquals(listOf(a), keepUnchanged(shown, listOf(a.copy())))
+    }
+
+    @Test fun imageUrlsAreTheOnesTheSdkMakes() {
+        useTempPlatform()
+        App.prefs.baseUrl = "https://example.test/jellyfin"
+        val server = Server()
+        for (tag in listOf("0123456789abcdef0123456789abcdef", "needs escaping/&é")) {
+            for ((type, width) in listOf(ImageType.PRIMARY to 400, ImageType.PRIMARY to 320, ImageType.BACKDROP to 400)) {
+                val item = movie("A").copy(imageTags = mapOf(type to tag))
+                val fromSdk = server.api.imageApi.getItemImageUrl(item.id, type, maxWidth = width, tag = tag, format = ImageFormat.WEBP, quality = 80)
+                assertEquals(fromSdk, server.imageUrl(item, type, width))
+            }
+        }
     }
 }

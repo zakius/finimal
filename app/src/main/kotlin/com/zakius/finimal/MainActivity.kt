@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -11,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.ComposeView
 
 class MainActivity : ComponentActivity() {
     // A denial is fine, since downloads run without the notification. Android stops asking after two denials.
@@ -20,6 +23,7 @@ class MainActivity : ComponentActivity() {
     private var fastLibrariesView: LibrariesFastView? = null
     private var fastLoginView: LoginFastView? = null
     private var composeMounted = false
+    private var warmView: ComposeView? = null
 
     fun askNotifications() {
         if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -32,6 +36,7 @@ class MainActivity : ComponentActivity() {
         fastLibrariesView = null
         fastLoginView?.dispose()
         fastLoginView = null
+        removeWarmView()
         val state = mutableStateOf(openDownloadsFlag).also { openDownloadsState = it }
         setContent {
             Theme {
@@ -86,9 +91,33 @@ class MainActivity : ComponentActivity() {
                     decor.viewTreeObserver.removeOnDrawListener(this)
                     AndroidApp.instance.afterFirstFrame()
                     fastLibrariesView?.startRefresh()
+                    // By then the library list has refreshed.
+                    if (fastLibrariesView != null) decor.postDelayed(::warmCompose, 700)
                 }
             }
         })
+    }
+
+    /**
+     * Draws one Compose screen under the opaque library list and removes it. The first Compose screen loads hundreds of
+     * classes on the UI thread, which on an old phone is a visible wait. This way it doesn't fall on the first tap.
+     */
+    private fun warmCompose() {
+        val shown = fastLibrariesView ?: return
+        val warm = ComposeView(this)
+        warm.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        warm.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        warm.setContent { Theme { WarmUpScreen() } }
+        warmView = warm
+        (shown.parent as ViewGroup).addView(warm, 0)
+        warm.postDelayed(::removeWarmView, 100)
+    }
+
+    // Also before mounting: setContent reuses a ComposeView it finds in the window, which would leave the app under the list.
+    private fun removeWarmView() {
+        val warm = warmView ?: return
+        warmView = null
+        (warm.parent as ViewGroup?)?.removeView(warm)
     }
 
     override fun onDestroy() {

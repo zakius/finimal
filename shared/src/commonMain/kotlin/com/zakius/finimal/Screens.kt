@@ -58,7 +58,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -128,7 +127,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -137,6 +135,7 @@ import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ImageType
+import org.jellyfin.sdk.model.api.UserItemDataDto
 import finimal.core.TICKS_PER_MS
 import kotlin.math.abs
 
@@ -295,8 +294,61 @@ private fun rememberImageRequest(url: String?): ImageRequest? {
     }
 }
 
+/** Loads the images of the next [ahead] items below the last visible one as the list scrolls. A null [lastVisible] waits. */
+@Composable
+private fun PrefetchImages(list: List<BaseItemDto>, ahead: Int, width: Int, lastVisible: () -> Int?) {
+    LaunchedEffect(list, lastVisible) {
+        var prefetchedThrough = -1
+        snapshotFlow(lastVisible).collect { last ->
+            if (last == null) return@collect
+            val end = (last + ahead).coerceAtMost(list.lastIndex)
+            val start = (prefetchedThrough + 1).coerceAtLeast(last + 1)
+            if (end <= prefetchedThrough || start > end) return@collect
+            prefetchedThrough = end
+            // Off the UI thread, which is drawing the scroll: asking whether the network is metered is a system call.
+            launch(Dispatchers.Default) {
+                val urls = (start..end).mapNotNull { i -> App.server.imageUrl(list[i], ImageType.PRIMARY, width) }
+                if (urls.isNotEmpty()) App.platform.prefetchImages(urls, diskOnly = App.platform.isMetered)
+            }
+        }
+    }
+}
+
+/**
+ * How many posters a just opened grid may show. It doubles every frame until the window is full, then has no limit.
+ * A wide window holds 60 posters. Composing them all in one frame held up the first sign of the new screen by several.
+ */
+@Composable
+private fun rememberGridFill(grid: LazyGridState): State<Int> {
+    val limit = remember { mutableIntStateOf(if (grid.firstVisibleItemIndex == 0) 6 else Int.MAX_VALUE) }
+    LaunchedEffect(Unit) {
+        while (limit.intValue < Int.MAX_VALUE) {
+            withFrameNanos {}
+            val last = grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: continue
+            limit.intValue = if (last < limit.intValue - 1) Int.MAX_VALUE else limit.intValue * 2
+        }
+    }
+    return limit
+}
+
 /** A list, plus the refresh error when the list shown is an older copy because the refresh failed. */
 class Load(val result: Result<List<BaseItemDto>>?, val refreshError: Throwable?)
+
+/**
+ * [fetched], with every item that equals the one [shown] replaced by that very object, or [shown] itself when nothing
+ * changed. Compose tells rows apart by identity, so a refresh then redraws only the rows that changed. Comparing the
+ * lists on the UI thread also gets cheap: equal but separate items are compared field by field, over a hundred each.
+ */
+fun keepUnchanged(shown: List<BaseItemDto>?, fetched: List<BaseItemDto>): List<BaseItemDto> {
+    if (shown == null) return fetched
+    val byId = shown.associateBy { item -> item.id }
+    val merged = fetched.map { item ->
+        val old = byId[item.id]
+        if (old == item) old else item
+    }
+    val same = merged.size == shown.size && merged.indices.all { i -> merged[i] === shown[i] }
+    return if (same) shown else merged
+}
 
 @Composable
 private fun loadFresh(
@@ -350,10 +402,14 @@ private fun loadFresh(
                 }
                 val changesBefore = App.localChangesCount
                 val pushed = App.server.flush()
+                val shownItems = existingEntry?.items
                 val result = if (pushed != null && unreachable(pushed)) {
                     Result.failure(pushed)
                 } else {
-                    catching { block() }.onFailure { e ->
+                    catching {
+                        val fetched = block()
+                        withContext(Dispatchers.Default) { keepUnchanged(shownItems, fetched) }
+                    }.onFailure { e ->
                         if (e is InvalidStatusException && e.status == 401) App.server.expire()
                     }
                 }
@@ -362,9 +418,8 @@ private fun loadFresh(
                 when {
                     result.isSuccess -> {
                         val list = result.getOrThrow()
-                        val prevList = existingEntry?.items
                         AppCache.putList(cacheKey, list, fromNetwork = true, localChanges = changesBefore)
-                        if (persist) launch(Dispatchers.IO) { ListSnapshots.writeIfChanged(cacheKey, list, prevList) }
+                        if (persist) launch(Dispatchers.IO) { ListSnapshots.writeIfChanged(cacheKey, list, shownItems) }
                         last = Pair(k, result)
                     }
                     prev != null && prev.first == k && prev.second.isSuccess -> refreshError = result.exceptionOrNull()
@@ -824,6 +879,38 @@ fun LibrariesScreen(modifier: Modifier, push: (Screen) -> Unit) {
     }
 }
 
+/**
+ * A library and a season as [LibraryScreen] and [SeasonScreen] draw them, with made-up items and no server. Both apps draw
+ * it unseen after start, so that the first tap or click finds the code loaded, and on the desktop compiled.
+ */
+@Composable
+fun WarmUpScreen() {
+    val items = remember {
+        List(6) { i ->
+            val id = java.util.UUID(0, i.toLong())
+            BaseItemDto(
+                id = id, type = BaseItemKind.MOVIE, name = "Title $i", productionYear = 1999, runTimeTicks = 60_000_000_000,
+                userData = UserItemDataDto(
+                    playbackPositionTicks = if (i == 0) 1L else 0L, playCount = 0, isFavorite = false, played = i == 1, key = "", itemId = id,
+                ),
+            )
+        }
+    }
+    Column {
+        Bar("Movies", {}) { BarMenu {} }
+        Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(true, {}, { Text("Name") })
+            FilterChip(false, {}, { Text("Unplayed") })
+        }
+        LazyVerticalGrid(GridCells.Fixed(6), Modifier.weight(1f)) {
+            items(items.size, key = { i -> items[i].id }) { i -> Poster(items[i], null, onClick = {}, onStartOver = {}, onChanged = {}) }
+        }
+        LazyColumn(Modifier.weight(1f)) {
+            items(items, key = { it.id }) { item -> EpisodeRow(item, onPlay = {}) }
+        }
+    }
+}
+
 /** A library's poster grid; with a null id it searches every library. */
 @Composable
 fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> Unit, pop: () -> Unit) {
@@ -998,26 +1085,15 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
                 else -> "This library is empty"
             })
             else {
-                LaunchedEffect(list, gridState) {
-                    var prefetchedThrough = -1
-                    snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-                        .distinctUntilChanged()
-                        .collect { lastVisible ->
-                            val end = (lastVisible + 18).coerceAtMost(list.lastIndex)
-                            if (end > prefetchedThrough) {
-                                val start = (prefetchedThrough + 1).coerceAtLeast(lastVisible + 1)
-                                prefetchedThrough = end
-                                if (start <= end) {
-                                    val urls = (start..end).mapNotNull { i -> App.server.imageUrl(list[i]) }
-                                    if (urls.isNotEmpty()) App.platform.prefetchImages(urls, diskOnly = App.platform.isMetered)
-                                }
-                            }
-                        }
-                }
                 val cellWidth = when {
                     App.tv -> 150.dp
                     smallestWidthDp() >= 600 -> 140.dp
                     else -> 110.dp
+                }
+                val limit by rememberGridFill(gridState)
+                // Not while the grid fills: the next posters load themselves a frame later, and each would be fetched twice.
+                PrefetchImages(list, ahead = 18, width = 400) {
+                    if (limit < Int.MAX_VALUE) null else gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
                 }
                 LazyVerticalGrid(
                     GridCells.Adaptive(cellWidth),
@@ -1026,7 +1102,8 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(list, key = { it.id }) { item ->
+                    items(minOf(list.size, limit), key = { i -> list[i].id }) { i ->
+                        val item = list[i]
                         if (item.type == BaseItemKind.SERIES) {
                             Poster(
                                 item,
@@ -1312,22 +1389,7 @@ fun SeriesScreen(modifier: Modifier, screen: Screen.Series, push: (Screen) -> Un
         Loaded(seasons, { refresh++ }, { push(Screen.Downloads) }) { list ->
             if (list.isEmpty()) Empty("This series has no seasons")
             else if (shownEpisodes != null) {
-                LaunchedEffect(shownEpisodes, listState) {
-                    var prefetchedThrough = -1
-                    snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-                        .distinctUntilChanged()
-                        .collect { lastVisible ->
-                            val end = (lastVisible + 8).coerceAtMost(shownEpisodes.lastIndex)
-                            if (end > prefetchedThrough) {
-                                val start = (prefetchedThrough + 1).coerceAtLeast(lastVisible + 1)
-                                prefetchedThrough = end
-                                if (start <= end) {
-                                    val urls = (start..end).mapNotNull { i -> App.server.imageUrl(shownEpisodes[i], ImageType.PRIMARY, 320) }
-                                    if (urls.isNotEmpty()) App.platform.prefetchImages(urls, diskOnly = App.platform.isMetered)
-                                }
-                            }
-                        }
-                }
+                PrefetchImages(shownEpisodes, ahead = 8, width = 320) { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
                 LazyColumn(state = listState) {
                     items(shownEpisodes, key = { it.id }) { ep ->
                         EpisodeRow(
@@ -1419,22 +1481,7 @@ fun SeasonScreen(modifier: Modifier, screen: Screen.Season, push: (Screen) -> Un
         Loaded(episodes, { refresh++ }, { push(Screen.Downloads) }) { eps ->
             if (eps.isEmpty()) Empty("This season has no episodes")
             else {
-                LaunchedEffect(eps, listState) {
-                    var prefetchedThrough = -1
-                    snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-                        .distinctUntilChanged()
-                        .collect { lastVisible ->
-                            val end = (lastVisible + 8).coerceAtMost(eps.lastIndex)
-                            if (end > prefetchedThrough) {
-                                val start = (prefetchedThrough + 1).coerceAtLeast(lastVisible + 1)
-                                prefetchedThrough = end
-                                if (start <= end) {
-                                    val urls = (start..end).mapNotNull { i -> App.server.imageUrl(eps[i], ImageType.PRIMARY, 320) }
-                                    if (urls.isNotEmpty()) App.platform.prefetchImages(urls, diskOnly = App.platform.isMetered)
-                                }
-                            }
-                        }
-                }
+                PrefetchImages(eps, ahead = 8, width = 320) { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
                 LazyColumn(state = listState) {
                     items(eps, key = { it.id }) { ep ->
                         EpisodeRow(
