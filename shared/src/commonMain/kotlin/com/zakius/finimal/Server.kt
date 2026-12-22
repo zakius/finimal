@@ -569,11 +569,13 @@ class Server {
      */
     suspend fun flush(): Throwable? {
         if (!hasPendingWork()) return null
+        // A record still queued on App.disk hasn't changed the version yet, but the running flush may have read without it.
+        // Read before the version: a record changes the version before it leaves this count.
+        val recording = inFlightRecords.get() > 0
         val version = recordVersion.get()
         val joined = synchronized(flushSyncLock) {
             val running = activeFlush
-            // A record still queued on App.disk hasn't changed the version yet, but the running flush may have read without it.
-            if (running != null && running.first == version && inFlightRecords.get() == 0 && running.second.isActive) {
+            if (running != null && running.first == version && !recording && running.second.isActive) {
                 running.second
             } else {
                 val created = App.platform.scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {

@@ -117,7 +117,7 @@ class JsonFileStore(private val file: File) : KeyValueStore {
     }
 
     /**
-     * Returns once every edit so far is on disk. The writer thread and the shutdown hook can both be here, and two writes
+     * Returns once every edit so far was written, or its write failed. The writer thread and the shutdown hook can both be here, and two writes
      * at once would share one temporary file, so one waits for the other.
      */
     fun flush() = synchronized(writing) {

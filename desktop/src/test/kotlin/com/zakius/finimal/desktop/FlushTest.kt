@@ -9,14 +9,15 @@ import finimal.core.PlayState
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -28,10 +29,12 @@ import org.jellyfin.sdk.model.DeviceInfo
 class FlushTest {
     private val asked = CountDownLatch(1)
     private val answer = CountDownLatch(1)
+    private val asks = CopyOnWriteArrayList<String>()
     private val origin = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         executor = Executors.newCachedThreadPool()
         createContext("/") { exchange ->
             if (exchange.requestMethod == "GET") {
+                asks += exchange.requestURI.toString().replace("-", "")
                 asked.countDown()
                 answer.await(20, TimeUnit.SECONDS)
             }
@@ -75,15 +78,15 @@ class FlushTest {
             launch(App.disk) { saveStop.await(20, TimeUnit.SECONDS) }
             val stopped = UUID.randomUUID().toString()
             server.reportStop(stopped, "source", 600_000_000L, 6_000_000_000L, serverPlayed = false, idle = false, playSession = "s")
-            val afterStop = async(Dispatchers.IO) { server.flush() }
-            delay(200)
+            // Undispatched, so it has joined or not before the first flush may end.
+            val afterStop = async(start = CoroutineStart.UNDISPATCHED) { server.flush() }
             answer.countDown()
             running.await()
             delay(500)
             assertFalse(afterStop.isCompleted, "joined the flush that had missed the stop")
             saveStop.countDown()
             afterStop.await()
-            assertNotNull(App.pending.get(stopped))
+            assertTrue(stopped.replace("-", "") in asks.last(), "the second flush asked about the stopped item")
         } finally {
             saveStop.countDown()
             dir.deleteRecursively()

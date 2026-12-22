@@ -212,8 +212,8 @@ class ScratchTest {
     }
 
     @Test fun aConnectionThatDropsAfterProgressIsRetriedWithoutALongerWait() {
-        dropEvery = 5L * chunk + 100
-        // Slow enough that the last whole chunk is stored before the drop, as it is with 4 MiB chunks.
+        // Half a chunk, 16 ms, after a whole one: its sync ends before the drop, as with 4 MiB chunks, and doesn't cut the wait.
+        dropEvery = 5L * chunk + chunk / 2
         bytesPerSecond = 2 * 1024 * 1024
         val began = System.currentTimeMillis()
         entry().download()
