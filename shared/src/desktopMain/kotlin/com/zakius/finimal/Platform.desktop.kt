@@ -70,6 +70,7 @@ class JsonFileStore(private val file: File) : KeyValueStore {
 
     @Volatile private var pendingJson: String? = null
     private var writer: ExecutorService? = null
+    private val writing = Any()
 
     private fun ensureWriter(): ExecutorService {
         writer?.let { return it }
@@ -77,7 +78,7 @@ class JsonFileStore(private val file: File) : KeyValueStore {
             Thread(task, "prefs-writer").apply { isDaemon = true }
         }
         writer = created
-        Runtime.getRuntime().addShutdownHook(Thread { flushSync() })
+        Runtime.getRuntime().addShutdownHook(Thread { flush() })
         return created
     }
 
@@ -111,11 +112,15 @@ class JsonFileStore(private val file: File) : KeyValueStore {
         val needsSchedule = pendingJson == null
         pendingJson = encoded
         if (needsSchedule) {
-            ensureWriter().execute { flushSync() }
+            ensureWriter().execute { flush() }
         }
     }
 
-    private fun flushSync() {
+    /**
+     * Returns once every edit so far is on disk. The writer thread and the shutdown hook can both be here, and two writes
+     * at once would share one temporary file, so one waits for the other.
+     */
+    fun flush() = synchronized(writing) {
         while (true) {
             val toWrite = synchronized(this) {
                 val p = pendingJson ?: return
