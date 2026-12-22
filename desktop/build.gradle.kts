@@ -129,8 +129,8 @@ fun trimSkiaIcu(lib: File) {
     }
     lib.writeBytes(out)
 }
-// Repacks a jar uncompressed (STORED) so the JVM reads classes without runtime zlib inflation and outer
-// packages (.deb/.rpm/.msi/.zip/Flatpak) compress across the whole jar.
+// Repacks a jar uncompressed (STORED) so the JVM reads classes without runtime zlib inflation and the .msi and .zip
+// compress across the whole jar.
 fun repackJarStored(jar: File) {
     val tmp = File(jar.parentFile, "${jar.name}.stored")
     ZipFile(jar).use { zin ->
@@ -157,58 +157,61 @@ fun repackJarStored(jar: File) {
     Files.move(tmp.toPath(), jar.toPath(), StandardCopyOption.REPLACE_EXISTING)
 }
 
+// The libraries the Linux native image loads from beside it: Skia, and JNA's own, so JNA never unpacks a temp file.
+val nativeLibs = tasks.register<Copy>("nativeLibs") {
+    from({ configurations["runtimeClasspath"].filter { it.name.startsWith("skiko-awt-runtime-") }.map { zipTree(it) } }) {
+        include("*.so")
+    }
+    from({ zipTree(jna.singleFile) }) {
+        include("com/sun/jna/linux-x86-64/libjnidispatch.so")
+        eachFile { path = name }
+        includeEmptyDirs = false
+    }
+    into(layout.buildDirectory.dir("native-libs"))
+    doLast {
+        val skia = destinationDir.listFiles { f -> "skiko" in f.name }!!.single()
+        trimSkiaIcu(skia)
+        val strip = ProcessBuilder("strip", "--strip-unneeded", skia.path).inheritIO().start()
+        check(strip.waitFor() == 0) { "strip failed" }
+    }
+}
+
+// The jpackage app image, which only Windows ships.
 tasks.matching { it.name == "createDistributable" || it.name == "createReleaseDistributable" }.configureEach {
     doLast {
-        val libs = outputs.files.asFileTree.matching { include("**/lib/app/*skiko*.so", "**/app/icudtl.dat") }.files
-        check(libs.isNotEmpty()) { "no ICU data of Skia's in ${outputs.files.files}" }
-        libs.forEach(::trimSkiaIcu)
-        val os = System.getProperty("os.name")
-        val isWindows = os.startsWith("Windows")
-        val appDir = libs.first().parentFile
-        // Extract libjnidispatch next to the app so JNA never unpacks a fresh temp file on every start.
-        val jnaEntryPath = if (isWindows) "com/sun/jna/win32-x86-64/jnidispatch.dll" else "com/sun/jna/linux-x86-64/libjnidispatch.so"
-        val jnaOutName = jnaEntryPath.substringAfterLast('/')
+        val icu = outputs.files.asFileTree.matching { include("**/app/icudtl.dat") }.singleFile
+        trimSkiaIcu(icu)
+        val appDir = icu.parentFile
+        // Extract jnidispatch next to the app so JNA never unpacks a fresh temp file on every start.
         ZipFile(jna.singleFile).use { zf ->
-            zf.getEntry(jnaEntryPath)?.let { entry ->
-                zf.getInputStream(entry).use { inp -> File(appDir, jnaOutName).writeBytes(inp.readBytes()) }
-            }
+            val entry = zf.getEntry("com/sun/jna/win32-x86-64/jnidispatch.dll")
+            zf.getInputStream(entry).use { File(appDir, "jnidispatch.dll").writeBytes(it.readBytes()) }
         }
         // Append $APPDIR-dependent JVM options to finimal.cfg.
         val cfg = File(appDir, "finimal.cfg")
-        if (cfg.isFile) {
-            val extra = mutableListOf(
-                "java-options=-Djna.boot.library.path=\$APPDIR",
-                "java-options=-Djna.nounpack=true",
-            )
-            if (isWindows) extra += "java-options=-Dsun.java2d.d3d=false"
-            val existing = cfg.readText()
-            val toAdd = extra.filterNot { it in existing }
-            if (toAdd.isNotEmpty()) {
-                val sep = if (existing.endsWith("\n")) "" else "\n"
-                cfg.appendText(toAdd.joinToString("\n", prefix = sep, postfix = "\n"))
-            }
+        val existing = cfg.readText()
+        val toAdd = listOf(
+            "java-options=-Djna.boot.library.path=\$APPDIR",
+            "java-options=-Djna.nounpack=true",
+            "java-options=-Dsun.java2d.d3d=false",
+        ).filterNot { it in existing }
+        if (toAdd.isNotEmpty()) {
+            val sep = if (existing.endsWith("\n")) "" else "\n"
+            cfg.appendText(toAdd.joinToString("\n", prefix = sep, postfix = "\n"))
         }
         // Repack release jars uncompressed for faster cold classloading.
         if (name == "createReleaseDistributable") {
             appDir.listFiles { f -> f.isFile && f.extension == "jar" }?.forEach(::repackJarStored)
         }
-        if (os == "Linux") {
-            val strip = ProcessBuilder(listOf("strip", "--strip-unneeded") + libs.map { it.path }).inheritIO().start()
-            check(strip.waitFor() == 0) { "strip failed" }
-        }
         // Generate the bundled runtime's base classes.jsa (jlink omits it), so dynamic AppCDS works out of the box.
-        val appRoot = if (isWindows) appDir.parentFile else appDir.parentFile.parentFile
-        val launcher = File(appRoot, if (isWindows) "finimal.exe" else "bin/finimal")
-        if (launcher.isFile) {
-            val jsa = File(appRoot, if (isWindows) "runtime/bin/server/classes.jsa" else "lib/runtime/lib/server/classes.jsa")
-            if (jsa.exists()) jsa.delete()
-            val dump = ProcessBuilder(launcher.path).apply {
-                environment()["JAVA_TOOL_OPTIONS"] = "-Xshare:dump"
-                redirectErrorStream(true)
-            }.start()
-            dump.inputStream.readBytes()
-            check(dump.waitFor() == 0) { "classes.jsa dump failed" }
-        }
+        val appRoot = appDir.parentFile
+        File(appRoot, "runtime/bin/server/classes.jsa").delete()
+        val dump = ProcessBuilder(File(appRoot, "finimal.exe").path).apply {
+            environment()["JAVA_TOOL_OPTIONS"] = "-Xshare:dump"
+            redirectErrorStream(true)
+        }.start()
+        dump.inputStream.readBytes()
+        check(dump.waitFor() == 0) { "classes.jsa dump failed" }
     }
 }
 
@@ -221,9 +224,9 @@ tasks.register<JavaExec>("skiaCheck") {
     classpath = sourceSets["test"].runtimeClasspath
     mainClass = "com.zakius.finimal.desktop.SkiaCheckKt"
     val windows = System.getProperty("os.name").startsWith("Windows")
-    val app = "compose/binaries/main-release/app/finimal/" + if (windows) "app" else "lib/app"
-    args(skiaFull.get().destinationDir.path, layout.buildDirectory.dir(app).get().asFile.path)
-    dependsOn(skiaFull, "createReleaseDistributable")
+    val trimmed = if (windows) "compose/binaries/main-release/app/finimal/app" else "native-libs"
+    args(skiaFull.get().destinationDir.path, layout.buildDirectory.dir(trimmed).get().asFile.path)
+    dependsOn(skiaFull, if (windows) "createReleaseDistributable" else nativeLibs)
 }
 
 // Compose's default ProGuard rules keep the whole Kotlin standard library, unobfuscated, including much the app never
