@@ -292,7 +292,8 @@ class Mpv(options: Map<String, String>) {
         requestRender()
     }
 
-    // Keeps up to three bitmaps, because Compose may still be drawing the previous one while the next is written.
+    // The bitmaps not on screen, oldest first. One is reused only after two newer frames came out, because Compose and the
+    // GPU upload may still be reading the previous one while the next is written.
     private val bitmaps = ArrayDeque<Bitmap>()
 
     private fun renderLoop() {
@@ -323,11 +324,11 @@ class Mpv(options: Map<String, String>) {
             // mpv only announces new frames, so after a resize, redraw the last frame at the new size.
             val newFrame = (flags and RENDER_UPDATE_FRAME) != 0L
             if (!newFrame && current != null && current.width == w && current.height == h) continue
-            val spare = bitmaps.removeFirstOrNull()
+            val spare = if (bitmaps.size == 2) bitmaps.removeFirst() else null
             val bitmap = if (spare != null && spare.width == w && spare.height == h) {
                 spare
             } else {
-                Bitmap().apply { allocPixels(ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.OPAQUE), roundUp(w * 4, 64)) }
+                frameBitmap(w, h)
             }
             // The pixels belong to the bitmap. Closing the Pixmap frees only its native wrapper, which would otherwise
             // pile up once per frame until the garbage collector runs.
@@ -344,13 +345,10 @@ class Mpv(options: Map<String, String>) {
             Reference.reachabilityFence(strideMem)
             bitmap.notifyPixelsChanged()
             if (current != null) bitmaps.addLast(current)
-            while (bitmaps.size > 2) bitmaps.removeFirst().close()
             current = bitmap
             frame = bitmap.asComposeImageBitmap()
         }
     }
-
-    private fun roundUp(n: Int, multiple: Int) = (n + multiple - 1) / multiple * multiple
 
     /** Builds an mpv_render_param[] ending with a zero entry. Each { int type; void *data } entry is 16 bytes on 64-bit. */
     private fun renderParams(list: List<Pair<Int, Pointer>>): Memory {
@@ -451,4 +449,17 @@ class Mpv(options: Map<String, String>) {
             catching { Lib.mpv }
         }
     }
+}
+
+private fun roundUp(n: Int, multiple: Int) = (n + multiple - 1) / multiple * multiple
+
+/**
+ * Compose makes a Skia image of a bitmap each time it draws it, and Skia copies the pixels of a mutable one for that: 33 MB
+ * and 25 ms of the UI thread for a 4K frame. It shares those of an immutable bitmap. The render loop still writes new
+ * frames into it, which works as long as notifyPixelsChanged() follows, since that gives the pixels a new id, and no frame
+ * still on screen is overwritten.
+ */
+internal fun frameBitmap(width: Int, height: Int) = Bitmap().apply {
+    allocPixels(ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.OPAQUE), roundUp(width * 4, 64))
+    setImmutable()
 }
