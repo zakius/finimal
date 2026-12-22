@@ -18,7 +18,6 @@ import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
-import java.util.Locale
 import java.util.UUID
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -1557,7 +1556,7 @@ private fun speedLabel(s: Float) = "${s.toString().removeSuffix(".0")}×"
 
 private fun trackLabel(f: Format): String {
     val code = f.language
-    val language = if (code == null || code == "und") null else Locale.forLanguageTag(code).displayLanguage.ifBlank { code }
+    val language = if (code == null || code == "und") null else languageLocale(code).displayLanguage.ifBlank { code }
     val channels = when (f.channelCount) {
         Format.NO_VALUE -> null
         1 -> "mono"

@@ -171,6 +171,7 @@ class Server {
             val user = auth.user!!
             prefs.login(base, token, user.id.toString(), user.name.orEmpty())
         }
+        recordVersion.incrementAndGet() // A running flush pushes the other account's states, so it is not one to join.
         api.update(baseUrl = base, accessToken = auth.accessToken)
         App.downloads?.accountChanged()
         App.sessionExpired = false
@@ -182,6 +183,7 @@ class Server {
         recorded.clear()
         AppCache.clear()
         synchronized(App) { prefs.switchTo(a) }
+        recordVersion.incrementAndGet() // As in login.
         api.update(accessToken = a.token)
         App.downloads?.accountChanged()
         App.sessionExpired = false
@@ -565,14 +567,17 @@ class Server {
      * rather than timing out once per item. Returns the first failure, null when all went through.
      *
      * Fast-paths to null when nothing is pending or queued on [App.disk], and coalesces concurrent
-     * callers when no new local state was recorded since the running flush started.
+     * callers when no new local state was recorded or queued since the running flush started.
      */
     suspend fun flush(): Throwable? {
         if (!hasPendingWork()) return null
+        // A record still queued on App.disk hasn't changed the version yet, but the running flush may have read without it.
+        // Read before the version: a record changes the version before it leaves this count.
+        val recording = inFlightRecords.get() > 0
         val version = recordVersion.get()
         val joined = synchronized(flushSyncLock) {
             val running = activeFlush
-            if (running != null && running.first == version && running.second.isActive) {
+            if (running != null && running.first == version && !recording && running.second.isActive) {
                 running.second
             } else {
                 val created = App.platform.scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {

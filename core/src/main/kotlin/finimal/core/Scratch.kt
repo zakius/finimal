@@ -135,7 +135,10 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
         private var seq = 0L
         private var filler: Thread? = null
         private var call: Call? = null
+        /** The last failure, until a request works again. */
         private var error: IOException? = null
+        /** Failures in a row without a whole chunk fetched between them; sets how long [backOff] waits. */
+        private var failures = 0
         private var fatal = false
         private var lowSpace = false
         private var gone = false
@@ -232,7 +235,10 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
             lowSpace = false
             syncFailure = null
             invalidateTarget()
-            if (filler == null) filler = thread(name = "fill-$key", isDaemon = true) { fill() }
+            if (filler == null) {
+                failures = 0
+                filler = thread(name = "fill-$key", isDaemon = true) { fill() }
+            }
             wake()
             return d
         }
@@ -447,7 +453,6 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
         }
 
         private fun fill() {
-            var attempt = 0
             while (true) {
                 val start = synchronized(this) {
                     while (true) {
@@ -463,7 +468,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                 }
                 try {
                     throwSyncFailure()
-                    if (fetch(start)) attempt = 0
+                    fetch(start)
                 } catch (e: StorageError) {
                     if (onStorageFull()) continue
                     synchronized(this) {
@@ -482,23 +487,26 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                     if (e.code in 400..499 && e.code != 401) {
                         fail(e)
                     } else {
-                        backOff(e, attempt++)
+                        backOff(e)
                     }
                 } catch (e: IOException) {
                     val cancelled = synchronized(this) { call?.isCanceled() == true }
                     if (cancelled) continue
-                    backOff(e, attempt++)
+                    backOff(e)
                 } finally {
                     synchronized(this) {
                         call = null
-                        if (writing >= 0) {
-                            if (!gone) partFile(writing).delete()
-                            writing = -1
-                            written = 0
-                        }
+                        dropPart()
                     }
                 }
             }
+        }
+
+        private fun dropPart() {
+            if (writing < 0) return
+            if (!gone) partFile(writing).delete()
+            writing = -1
+            written = 0
         }
 
         private fun fail(e: IOException) = synchronized(this) {
@@ -508,8 +516,10 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
             notifyWaiters()
         }
 
-        private fun backOff(e: IOException, attempt: Int) = synchronized(this) {
+        private fun backOff(e: IOException) = synchronized(this) {
             error = e
+            dropPart() // A reader waiting for more of it would sleep through the wait instead of failing.
+            val attempt = failures++
             notifyWaiters()
             if (!gone && demands.isNotEmpty()) {
                 val delays = longArrayOf(1_000, 2_000, 4_000, 8_000, 16_000, 30_000)
@@ -550,7 +560,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
             touch()
         }
 
-        private fun fetch(start: Int): Boolean {
+        private fun fetch(start: Int) {
             val from = start.toLong() * chunkSize
             val c = synchronized(this) {
                 val request = Request.Builder().url(url!!()).header("Range", "bytes=$from-").build()
@@ -558,7 +568,6 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                 call = newCall
                 newCall
             }
-            var stored = false
             c.execute().use { r ->
                 if (!r.isSuccessful) throw HttpStatus(r.code)
                 val ranged = r.code == 206
@@ -577,7 +586,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                 }
                 synchronized(this) {
                     // Once gone, the folder may belong to a new entry, and so may its length file.
-                    if (gone) return stored
+                    if (gone) return
                     val expected = if (length >= 0) length else expectedSize
                     if (total < 0 || expected != null && total != expected) throw WrongFile("$total bytes, expected $expected")
                     if (length < 0) {
@@ -591,6 +600,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                         invalidateTarget()
                         notifyWaiters()
                     }
+                    error = null
                 }
                 val input = r.body.byteStream()
                 val buf = ByteArray(64 * 1024)
@@ -615,12 +625,12 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                             }
                             // A server that ignores the range sends from byte 0. Skip ahead to the wanted chunk rather than request again at once.
                             !ranged && next != null && i < next -> null
-                            else -> return stored
+                            else -> return
                         }
                     }
                     if (out == null) {
                         // Only a server that ignores the range sends a chunk that is already here or not wanted. Skip it, since later ones may be wanted.
-                        if (ranged) return stored
+                        if (ranged) return
                         while (pos < end) {
                             val n = input.read(buf, 0, minOf(buf.size.toLong(), end - pos).toInt())
                             if (n < 0) throw IOException("ended at $pos")
@@ -647,7 +657,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                                 written += filled
                                 // Only readers care about part of a chunk; download() would wake for nothing.
                                 if (waitingReaders > 0) notifyWaiters()
-                                if (target() != i) return stored
+                                if (target() != i) return
                             }
                             filled = 0
                         }
@@ -655,18 +665,17 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                     synchronized(this) {
                         // One sync at a time, so a slow disk holds the fetch back instead of piling up parts.
                         while (syncing >= 0 && !gone) awaitSignal()
-                        if (gone) return stored
+                        if (gone) return
                         throwSyncFailure()
                         syncing = i
                         writing = -1
                         written = 0
-                        stored = true
+                        failures = 0
                         invalidateTarget()
                         thread(name = "store-$key-$i", isDaemon = true) { store(i) }
                     }
                 }
             }
-            return stored
         }
     }
 }

@@ -89,6 +89,7 @@ import com.zakius.finimal.ChapterMarks
 import com.zakius.finimal.chapters
 import com.zakius.finimal.sideloadedSubs
 import com.zakius.finimal.formatMs
+import com.zakius.finimal.languageLocale
 import com.zakius.finimal.loadError
 import com.zakius.finimal.localState
 import com.zakius.finimal.nextEpisode
@@ -99,9 +100,9 @@ import com.zakius.finimal.scratchKey
 import com.zakius.finimal.startSubtitle
 import finimal.core.ResumeGuard
 import finimal.core.TICKS_PER_MS
-import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -266,6 +267,7 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
     var seeked by remember { mutableStateOf(false) }
     // What the last progress report sent. Leaving paused at that spot is an idle stop (Server.reportStop).
     var reportedTicks by remember { mutableLongStateOf(-1L) }
+    var seekReport by remember { mutableStateOf<Job?>(null) }
     var resumedAt by remember { mutableStateOf<Long?>(null) }
     var creditsDone by remember { mutableStateOf(false) }
     var ended by remember { mutableStateOf(false) }
@@ -293,7 +295,9 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
     fun seekTo(ms: Long, exact: Boolean = true) {
         seeked = true
         mpv.seek(ms / 1000.0, exact)
-        scope.launch {
+        // A held arrow key seeks many times a second. Only where it ends is worth a report, which costs a disk sync and a request.
+        seekReport?.cancel()
+        seekReport = scope.launch {
             delay(500)
             report()
         }
@@ -367,7 +371,7 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
         val loadUrl = withContext(Dispatchers.IO) { url() }
         mpv.load(loadUrl, startMs / 1000.0)
         if (!transcoding) {
-            launch(Dispatchers.IO) {
+            launch(App.buffers) {
                 var len = DesktopMedia.lengthOf(item)
                 if (len <= 0) len = source.size ?: 0
                 val runtime = runtimeTicks()
@@ -389,7 +393,7 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
             }
             mpv.close()
             DesktopMedia.playing = null
-            App.platform.scope.launch(Dispatchers.IO) { DesktopMedia.stopBuffer() }
+            App.platform.scope.launch(App.buffers) { DesktopMedia.stopBuffer() }
         }
     }
 
@@ -1178,7 +1182,7 @@ private fun speedLabel(s: Double) = "${s.toString().removeSuffix(".0")}×"
 
 private fun trackLabel(t: Mpv.Track): String {
     val code = t.language
-    val language = if (code == null || code == "und") null else Locale.forLanguageTag(code).displayLanguage.ifBlank { code }
+    val language = if (code == null || code == "und") null else languageLocale(code).displayLanguage.ifBlank { code }
     val channels = when (t.channels) {
         null -> null
         1 -> "mono"

@@ -1,4 +1,4 @@
 077c99562a426e769c38ba91f43558ee2aec603bf1206355153c0d061cff150a  core/src/main/kotlin/finimal/core/PendingStore.kt
 6fed70bdeb1f1399bad627d73aaac7212555b48cd39dd90ec76978e523ff6371  core/src/main/kotlin/finimal/core/PlayState.kt
 f3b54a134b73511efa990c26ecc9b0ffdcb0eb273ddd30719dbf4e1e9cf105ad  shared/src/commonMain/kotlin/com/zakius/finimal/Platform.kt
-46608a96d58f4e3cf7f95b24ca551c95af18a7813617b80ae47f0aa8204055d8  shared/src/commonMain/kotlin/com/zakius/finimal/Server.kt
+2bdc0350c140be54ef501ea569024947bf7cb69385eb39c7d45c2114dd0b2c3c  shared/src/commonMain/kotlin/com/zakius/finimal/Server.kt

@@ -27,6 +27,8 @@ class ScratchTest {
     @Volatile private var status = 200
     @Volatile private var failFirst = 0
     @Volatile private var dropAfter = -1L
+    /** Every response breaks off after this many bytes. */
+    @Volatile private var dropEvery = -1L
     @Volatile private var bytesPerSecond = Long.MAX_VALUE
     @Volatile private var hang = false
     private val starts = CopyOnWriteArrayList<Long>()
@@ -55,7 +57,7 @@ class ScratchTest {
                 } else {
                     ex.sendResponseHeaders(200, content.size.toLong())
                 }
-                val drop = dropAfter
+                val drop = if (dropEvery >= 0) dropEvery else dropAfter
                 dropAfter = -1
                 var pos = start
                 val began = System.nanoTime()
@@ -207,6 +209,44 @@ class ScratchTest {
         reopen()
         entry()
         get().use { r -> assertContentEquals(content, r.body.bytes()) }
+    }
+
+    @Test fun aConnectionThatDropsAfterProgressIsRetriedWithoutALongerWait() {
+        // Half a chunk, 16 ms, after a whole one: its sync ends before the drop, as with 4 MiB chunks, and doesn't cut the wait.
+        dropEvery = 5L * chunk + chunk / 2
+        bytesPerSecond = 2 * 1024 * 1024
+        val began = System.currentTimeMillis()
+        entry().download()
+        val took = System.currentTimeMillis() - began
+        assertEquals(listOf(0L, 5L * chunk, 10L * chunk, 15L * chunk), starts.toList())
+        // Three drops: waits of 1 s each, not 1, 2 and 4 s.
+        assertTrue(took < 5_500, "took $took ms")
+    }
+
+    @Test fun aFailureTheFillerRecoveredFromDoesNotFailALaterRead() {
+        dropAfter = chunk / 2L
+        val e = entry()
+        e.demand(0, 2L * chunk, Scratch.Priority.READ).use { demand ->
+            val deadline = System.currentTimeMillis() + 10_000
+            while (e.contiguous(0) < 2 * chunk && System.currentTimeMillis() < deadline) Thread.sleep(10)
+            assertEquals(2L * chunk, e.contiguous(0))
+            // The window is full and the filler idle, so this read waits for a new request.
+            val buf = ByteArray(1000)
+            demand.moveTo(8L * chunk)
+            assertTrue(e.read(8L * chunk, buf, 0, buf.size, 5_000) > 0)
+        }
+    }
+
+    @Test fun aReaderInAHalfFetchedChunkFailsWhenTheConnectionBreaks() {
+        dropEvery = chunk / 2L
+        bytesPerSecond = 256 * 1024
+        val e = entry()
+        e.demand(0, Long.MAX_VALUE, Scratch.Priority.READ).use {
+            val began = System.currentTimeMillis()
+            assertFailsWith<java.io.InterruptedIOException> { e.read(chunk / 2L, ByteArray(10), 0, 10, 10_000) }
+            val took = System.currentTimeMillis() - began
+            assertTrue(took < 5_000, "failed after $took ms")
+        }
     }
 
     @Test fun leftoverPartIsDroppedAndFetchedAgain() {
