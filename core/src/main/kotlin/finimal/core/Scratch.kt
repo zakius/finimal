@@ -496,14 +496,17 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                 } finally {
                     synchronized(this) {
                         call = null
-                        if (writing >= 0) {
-                            if (!gone) partFile(writing).delete()
-                            writing = -1
-                            written = 0
-                        }
+                        dropPart()
                     }
                 }
             }
+        }
+
+        private fun dropPart() {
+            if (writing < 0) return
+            if (!gone) partFile(writing).delete()
+            writing = -1
+            written = 0
         }
 
         private fun fail(e: IOException) = synchronized(this) {
@@ -515,6 +518,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
 
         private fun backOff(e: IOException) = synchronized(this) {
             error = e
+            dropPart() // A reader waiting for more of it would sleep through the wait instead of failing.
             val attempt = failures++
             notifyWaiters()
             if (!gone && demands.isNotEmpty()) {

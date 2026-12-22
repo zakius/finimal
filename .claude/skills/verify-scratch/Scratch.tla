@@ -9,12 +9,12 @@ CONSTANTS
     DeleteFindsEntry,      \* TRUE: delete(key) runs only while an entry is in the map
     IgnoresRange,          \* TRUE: the server answers every Range request with 200 from byte 0
     PreFixDeleteUnlocked,  \* 5beae1e replays, all FALSE for the code: deleteRecursively after the lock (:74-85)
-    PreFixNoGoneCheck,     \* no gone check at the hand-off (:664), the rename (:543) and in finally (:500)
+    PreFixNoGoneCheck,     \* no gone check at the hand-off (:668), the rename (:547) and in finally (:507)
     PreFixNoDeadline,      \* the failed-open retry ignores the deadline (:361)
-    PreFixNoSkip,          \* no skipping to the target in a 200 response (:623)
+    PreFixNoSkip,          \* no skipping to the target in a 200 response (:627)
     PreFixDeleteNoRecheck, \* delete does not check that entries[key] is still the one it read (:76)
-    PreFixOpenUnlocked,    \* the part is opened after leaving the lock (:617-621)
-    PreFixLengthNoGone     \* the length block does not check gone (:585)
+    PreFixOpenUnlocked,    \* the part is opened after leaving the lock (:621-625)
+    PreFixLengthNoGone     \* the length block does not check gone (:589)
 
 Chunks == 0..(NChunks - 1)
 Gens == 1..MaxEntries
@@ -267,9 +267,9 @@ DelFiles ==
     /\ UNCHANGED <<mapped, created, entryVars, fillerVars, clientVars, dent, dseen>>
 
 -----------------------------------------------------------------------------
-\* The filler thread of entry g: fill() (:455-507) and fetch() (:559-675).
+\* The filler thread of entry g: fill() (:455-510) and fetch() (:563-679).
 
-\* fill() picks a target (:457-460) and fetch() creates the call (:561-566). A call made after the
+\* fill() picks a target (:457-460) and fetch() creates the call (:565-570). A call made after the
 \* entry is gone is not cancelled; HeaderArrives covers that by ignoring the cancel.
 Pick(g) ==
     /\ fpc[g] = "pick"
@@ -290,19 +290,19 @@ FillerExit(g) ==
     /\ UNCHANGED <<disk, mapped, created, entryVars, fpos, fstart, fcancel, fquiet, clientVars, deleterVars>>
 
 LengthBlock(g) ==
-    /\ IF lenKnown[g]                                                       \* :588
+    /\ IF lenKnown[g]                                                       \* :592
        THEN /\ ev' = {} /\ UNCHANGED <<folder, lenFile, lenKnown>>
-       ELSE /\ folder' = TRUE                                               \* :590
-            /\ lenFile' = g                                                 \* :591
-            /\ lenKnown' = [lenKnown EXCEPT ![g] = TRUE]                    \* :595
+       ELSE /\ folder' = TRUE                                               \* :594
+            /\ lenFile' = g                                                 \* :595
+            /\ lenKnown' = [lenKnown EXCEPT ![g] = TRUE]                    \* :599
             /\ ev' = IF NewerThan(lenFile, g) THEN {"length"} ELSE {}
 
-\* The response headers arrive, possibly before a cancel (:567-582), then the length block under
-\* the entry lock (:583-600). A gone entry returns (:585); else mkdirs and the length file.
+\* The response headers arrive, possibly before a cancel (:571-586), then the length block under
+\* the entry lock (:587-604). A gone entry returns (:589); else mkdirs and the length file.
 HeaderArrives(g) ==
     /\ fpc[g] = "header"
-    /\ fpos' = [fpos EXCEPT ![g] = IF IgnoresRange THEN 0 ELSE fstart[g]]   \* :571-577
-    /\ IF gone[g] /\ ~PreFixLengthNoGone                                    \* :585
+    /\ fpos' = [fpos EXCEPT ![g] = IF IgnoresRange THEN 0 ELSE fstart[g]]   \* :575-581
+    /\ IF gone[g] /\ ~PreFixLengthNoGone                                    \* :589
        THEN /\ fpc' = [fpc EXCEPT ![g] = "pick"] /\ ev' = ReturnEv(g)
             /\ UNCHANGED <<folder, lenFile, lenKnown>>
        ELSE /\ fpc' = [fpc EXCEPT ![g] = "decide"]
@@ -317,9 +317,9 @@ CallFails(g) ==
     /\ ev' = {}
     /\ UNCHANGED <<disk, mapped, created, entryVars, fpos, fstart, fcancel, fquiet, clientVars, deleterVars>>
 
-Have(g) == fpos[g] \in present[g]                                         \* :612
+Have(g) == fpos[g] \in present[g]                                         \* :616
 
-\* FileOutputStream(partFile(i)) (:618-621): creates the part, or truncates the one at that path.
+\* FileOutputStream(partFile(i)) (:622-625): creates the part, or truncates the one at that path.
 \* With no folder it throws StorageError, and with onStorageFull() false the entry fails (:472-483).
 Open(g, i) ==
     IF folder
@@ -331,7 +331,7 @@ Open(g, i) ==
          /\ fpc' = [fpc EXCEPT ![g] = "finally"]
          /\ ev' = {} /\ UNCHANGED partFile
 
-\* The body reaches chunk i = fpos and the target is i (:613-622): under the same lock, which a
+\* The body reaches chunk i = fpos and the target is i (:617-626): under the same lock, which a
 \* target of i shows the entry is not gone, the part is opened (Open).
 StartChunk(g) ==
     /\ fpc[g] = "decide"
@@ -346,8 +346,8 @@ StartChunk(g) ==
     /\ UNCHANGED <<syncing, folder, lenFile, chunkFile, mapped, created, gone, present, lenKnown, demand, fpos, fstart, fcancel, fquiet, clientVars, deleterVars>>
 
 \* A 200 response sends chunks before the wanted one. Missing ones before the target are skipped
-\* (:623), and so are present ones (:612, :627-635). The bytes are read and dropped.
-SkipAhead(g) == IgnoresRange /\ Target(g) # None /\ fpos[g] < Target(g) /\ ~PreFixNoSkip    \* :623
+\* (:627), and so are present ones (:616, :631-639). The bytes are read and dropped.
+SkipAhead(g) == IgnoresRange /\ Target(g) # None /\ fpos[g] < Target(g) /\ ~PreFixNoSkip    \* :627
 Skips(g) == (IgnoresRange /\ Have(g)) \/ (~Have(g) /\ SkipAhead(g))
 
 SkipChunk(g) ==
@@ -356,11 +356,11 @@ SkipChunk(g) ==
     /\ IF fpos[g] + 1 \in Chunks
        THEN /\ fpos' = [fpos EXCEPT ![g] = fpos[g] + 1] /\ ev' = {}
             /\ UNCHANGED fpc
-       ELSE /\ fpc' = [fpc EXCEPT ![g] = "pick"] /\ ev' = ReturnEv(g)        \* :605, :675
+       ELSE /\ fpc' = [fpc EXCEPT ![g] = "pick"] /\ ev' = ReturnEv(g)        \* :609, :679
             /\ UNCHANGED fpos
     /\ UNCHANGED <<disk, mapped, created, entryVars, fstart, fcancel, fquiet, clientVars, deleterVars>>
 
-\* Reading the skipped bytes on a cancelled call throws (:631-632).
+\* Reading the skipped bytes on a cancelled call throws (:635-636).
 SkipFails(g) ==
     /\ fpc[g] = "decide"
     /\ Skips(g)
@@ -369,16 +369,16 @@ SkipFails(g) ==
     /\ ev' = {}
     /\ UNCHANGED <<disk, mapped, created, entryVars, fpos, fstart, fcancel, fquiet, clientVars, deleterVars>>
 
-\* fetch returns (:624, :629): the chunk here is not wanted. writing is -1, so finally does nothing.
+\* fetch returns (:628, :633): the chunk here is not wanted. writing is -1, so finally does nothing.
 StopFetch(g) ==
     /\ fpc[g] = "decide"
-    /\ \/ Have(g) /\ ~IgnoresRange                                          \* :629
-       \/ ~Have(g) /\ Target(g) # fpos[g] /\ ~SkipAhead(g)                  \* :624
+    /\ \/ Have(g) /\ ~IgnoresRange                                          \* :633
+       \/ ~Have(g) /\ Target(g) # fpos[g] /\ ~SkipAhead(g)                  \* :628
     /\ fpc' = [fpc EXCEPT ![g] = "pick"]
     /\ ev' = ReturnEv(g)
     /\ UNCHANGED <<disk, mapped, created, entryVars, fpos, fstart, fcancel, fquiet, clientVars, deleterVars>>
 
-\* A body read on a cancelled call throws (:640-641).
+\* A body read on a cancelled call throws (:644-645).
 BodyFails(g) ==
     /\ fpc[g] = "write"
     /\ fcancel[g]
@@ -393,26 +393,26 @@ OpenPart(g) ==
     /\ UNCHANGED <<syncing, folder, lenFile, chunkFile, mapped, created, gone, present, lenKnown, writing, written, demand, fpos, fstart, fcancel, fquiet, clientVars, deleterVars>>
 
 \* The chunk's bytes go out through the open stream; after each write the lock re-checks the target
-\* (:652-657), so a chunk nobody wants any more is left as a part.
+\* (:656-661), so a chunk nobody wants any more is left as a part.
 WriteChunk(g) ==
     /\ fpc[g] = "write"
-    /\ written' = [written EXCEPT ![g] = TRUE]                              \* :653
-    /\ IF Target(g) = writing[g]                                            \* :656
+    /\ written' = [written EXCEPT ![g] = TRUE]                              \* :657
+    /\ IF Target(g) = writing[g]                                            \* :660
        THEN fpc' = [fpc EXCEPT ![g] = "commit"]
        ELSE fpc' = [fpc EXCEPT ![g] = "finally"]
     /\ ev' = IF Target(g) = writing[g] THEN {} ELSE ReturnEv(g)
     /\ UNCHANGED <<syncing, disk, mapped, created, gone, present, lenKnown, writing, demand, fatal, fpos, fstart, fcancel, fquiet, clientVars, deleterVars>>
 
-\* The whole chunk is handed to a store thread (:661-672), which waits for the one before it (:663).
-\* A gone entry leaves the part (:664).
+\* The whole chunk is handed to a store thread (:665-676), which waits for the one before it (:667).
+\* A gone entry leaves the part (:668).
 HandOff(g) ==
     /\ fpc[g] = "commit"
-    /\ syncing[g] = None \/ gone[g]                                         \* :663
+    /\ syncing[g] = None \/ gone[g]                                         \* :667
     /\ LET i == writing[g] IN
-       IF gone[g] /\ ~PreFixNoGoneCheck                                     \* :664
+       IF gone[g] /\ ~PreFixNoGoneCheck                                     \* :668
        THEN /\ fpc' = [fpc EXCEPT ![g] = "finally"]
             /\ UNCHANGED <<syncing, writing, written, fpos>>
-       ELSE /\ syncing' = [syncing EXCEPT ![g] = i]                         \* :666
+       ELSE /\ syncing' = [syncing EXCEPT ![g] = i]                         \* :670
             /\ writing' = [writing EXCEPT ![g] = None]
             /\ written' = [written EXCEPT ![g] = FALSE]
             /\ IF i + 1 \in Chunks
@@ -421,38 +421,38 @@ HandOff(g) ==
     /\ ev' = {}
     /\ UNCHANGED <<disk, mapped, created, gone, present, lenKnown, demand, fatal, fstart, fcancel, fquiet, clientVars, deleterVars>>
 
-\* The store thread, synced, takes the entry lock (:542-555): a gone entry leaves the part (:543); else
-\* the part becomes the chunk (:546-548). A failed rename reaches the filler as a StorageError
-\* (:551, :527-531), folded here into fatal, and cancels its fetch (:554). The sync itself (:537)
+\* The store thread, synced, takes the entry lock (:546-559): a gone entry leaves the part (:547); else
+\* the part becomes the chunk (:550-552). A failed rename reaches the filler as a StorageError
+\* (:555, :531-535), folded here into fatal, and cancels its fetch (:558). The sync itself (:541)
 \* changes no file: it opens an existing part without creating or truncating one.
 Store(g) ==
     /\ syncing[g] # None
     /\ LET i == syncing[g] IN
-       IF gone[g] /\ ~PreFixNoGoneCheck                                     \* :543
+       IF gone[g] /\ ~PreFixNoGoneCheck                                     \* :547
        THEN /\ ev' = {}
             /\ UNCHANGED <<chunkFile, partFile, present, fatal, fcancel>>
-       ELSE IF partFile[i] = None                                           \* :549-552
+       ELSE IF partFile[i] = None                                           \* :553-556
        THEN /\ fatal' = [fatal EXCEPT ![g] = TRUE]
             /\ fcancel' = Wake(g, demand[g], TRUE)
             /\ ev' = {}
             /\ UNCHANGED <<chunkFile, partFile, present>>
-       ELSE /\ chunkFile' = [chunkFile EXCEPT ![i] = partFile[i]]           \* :546
+       ELSE /\ chunkFile' = [chunkFile EXCEPT ![i] = partFile[i]]           \* :550
             /\ partFile' = [partFile EXCEPT ![i] = None]
             /\ ev' = IF NewerThan(partFile[i], g) \/ NewerThan(chunkFile[i], g) THEN {"move"} ELSE {}
-            /\ present' = [present EXCEPT ![g] = @ \cup {i}]               \* :547
+            /\ present' = [present EXCEPT ![g] = @ \cup {i}]               \* :551
             /\ UNCHANGED <<fatal, fcancel>>
-    /\ syncing' = [syncing EXCEPT ![g] = None]                              \* :553
+    /\ syncing' = [syncing EXCEPT ![g] = None]                              \* :557
     /\ UNCHANGED <<folder, lenFile, mapped, created, gone, lenKnown, writing, written, demand, fpc, fpos, fstart, fquiet, clientVars, deleterVars>>
 
-\* finally (:496-505): a gone entry leaves the part, since the folder may be a newer entry's (:500).
+\* finally (:496-501): a gone entry leaves the part, since the folder may be a newer entry's (:507).
 Finally(g) ==
     /\ fpc[g] = "finally"
     /\ LET i == writing[g] IN
-       IF (~gone[g] \/ PreFixNoGoneCheck) /\ partFile[i] # None             \* :500
+       IF (~gone[g] \/ PreFixNoGoneCheck) /\ partFile[i] # None             \* :507
        THEN /\ partFile' = [partFile EXCEPT ![i] = None]
             /\ ev' = IF NewerThan(partFile[i], g) THEN {"delete-part"} ELSE {}
        ELSE /\ ev' = {} /\ UNCHANGED partFile
-    /\ writing' = [writing EXCEPT ![g] = None]                              \* :501
+    /\ writing' = [writing EXCEPT ![g] = None]                              \* :508
     /\ written' = [written EXCEPT ![g] = FALSE]
     /\ fpc' = [fpc EXCEPT ![g] = "pick"]
     /\ UNCHANGED <<syncing, folder, lenFile, chunkFile, mapped, created, gone, present, lenKnown, demand, fatal, fpos, fstart, fcancel, fquiet, clientVars, deleterVars>>
@@ -478,7 +478,7 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 \* renames or deletes a file the newer entry created or took over.
 OlderEntryKeepsOut == ev \cap {"truncate", "length", "move", "delete-part", "delete-newer"} = {}
 
-\* An older entry's filler or store thread never renames or deletes a newer entry's part (the gone checks at :500, :543).
+\* An older entry's filler or store thread never renames or deletes a newer entry's part (the gone checks at :507, :547).
 OldFillerLeavesParts == ev \cap {"move", "delete-part"} = {}
 
 \* An older entry's filler never truncates a newer entry's part.

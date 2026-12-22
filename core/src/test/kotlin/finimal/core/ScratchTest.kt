@@ -237,6 +237,18 @@ class ScratchTest {
         }
     }
 
+    @Test fun aReaderInAHalfFetchedChunkFailsWhenTheConnectionBreaks() {
+        dropEvery = chunk / 2L
+        bytesPerSecond = 256 * 1024
+        val e = entry()
+        e.demand(0, Long.MAX_VALUE, Scratch.Priority.READ).use {
+            val began = System.currentTimeMillis()
+            assertFailsWith<java.io.InterruptedIOException> { e.read(chunk / 2L, ByteArray(10), 0, 10, 10_000) }
+            val took = System.currentTimeMillis() - began
+            assertTrue(took < 5_000, "failed after $took ms")
+        }
+    }
+
     @Test fun leftoverPartIsDroppedAndFetchedAgain() {
         val folder = onDisk(0)
         File(folder, "1.part").writeBytes(ByteArray(500) { 9 })
