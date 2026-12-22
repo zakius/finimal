@@ -358,8 +358,31 @@ fun sameLanguage(a: String?, b: String): Boolean {
     if (a == null) return false
     if (a == b) return true
     // isO3Language throws for a code it doesn't know; then only the same text counts as the same language.
-    val sameCode = catching { Locale.forLanguageTag(a).isO3Language == Locale.forLanguageTag(b).isO3Language }
+    val sameCode = catching { languageLocale(a).isO3Language == languageLocale(b).isO3Language }
     return sameCode.getOrDefault(false)
+}
+
+/**
+ * Two-letter codes by their three-letter ones, which files use. Locale has names only for the two-letter ones. ISO 639-2
+ * gives 20 languages a second three-letter code, which Matroska uses and isO3Language never returns.
+ */
+private val shortLanguageCodes: Map<String, String> by lazy {
+    val codes = mutableMapOf(
+        "alb" to "sq", "arm" to "hy", "baq" to "eu", "bur" to "my", "chi" to "zh", "cze" to "cs", "dut" to "nl",
+        "fre" to "fr", "geo" to "ka", "ger" to "de", "gre" to "el", "ice" to "is", "mac" to "mk", "mao" to "mi",
+        "may" to "ms", "per" to "fa", "rum" to "ro", "slo" to "sk", "tib" to "bo", "wel" to "cy",
+    )
+    for (short in Locale.getISOLanguages()) {
+        catching { codes[Locale.forLanguageTag(short).isO3Language] = short }
+    }
+    codes
+}
+
+/** The locale of a track's language code, for comparing it and for its name. */
+fun languageLocale(code: String): Locale {
+    val locale = Locale.forLanguageTag(code)
+    val short = shortLanguageCodes[locale.language] ?: return locale
+    return Locale.Builder().setLocale(locale).setLanguage(short).build()
 }
 
 /**

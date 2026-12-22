@@ -89,6 +89,7 @@ import com.zakius.finimal.ChapterMarks
 import com.zakius.finimal.chapters
 import com.zakius.finimal.sideloadedSubs
 import com.zakius.finimal.formatMs
+import com.zakius.finimal.languageLocale
 import com.zakius.finimal.loadError
 import com.zakius.finimal.localState
 import com.zakius.finimal.nextEpisode
@@ -99,7 +100,6 @@ import com.zakius.finimal.scratchKey
 import com.zakius.finimal.startSubtitle
 import finimal.core.ResumeGuard
 import finimal.core.TICKS_PER_MS
-import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -1178,7 +1178,7 @@ private fun speedLabel(s: Double) = "${s.toString().removeSuffix(".0")}×"
 
 private fun trackLabel(t: Mpv.Track): String {
     val code = t.language
-    val language = if (code == null || code == "und") null else Locale.forLanguageTag(code).displayLanguage.ifBlank { code }
+    val language = if (code == null || code == "und") null else languageLocale(code).displayLanguage.ifBlank { code }
     val channels = when (t.channels) {
         null -> null
         1 -> "mono"
