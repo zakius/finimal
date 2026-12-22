@@ -39,7 +39,9 @@ cmd_build() {
 
 start_app() {
   mapfile -t argv < "$CMD_FILE"
-  ( cd "$REPO/desktop" && exec env DISPLAY="$DISPLAY" XDG_CONFIG_HOME="$R/scratch/config" XDG_DATA_HOME="$R/scratch/data" \
+  # No sound server, so the test tone stays off the user's speakers. mpv then plays the video without sound.
+  ( cd "$REPO/desktop" && exec env PIPEWIRE_REMOTE=none PULSE_SERVER=unix:/nonexistent ALSA_CONFIG_PATH=/dev/null \
+      DISPLAY="$DISPLAY" XDG_CONFIG_HOME="$R/scratch/config" XDG_DATA_HOME="$R/scratch/data" \
       XDG_CACHE_HOME="$R/scratch/cache" FINIMAL_MPV_LOG="$R/evidence/mpv.log" "${argv[@]}" ) >> "$R/evidence/app.log" 2>&1 &
   APP_PID=$!
 }
