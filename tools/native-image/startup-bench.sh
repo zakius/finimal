@@ -1,5 +1,5 @@
 #!/bin/bash
-# Compares the rpm build (system Java 25 + its AOT cache) with the native build on one Xvfb, logged in to the test
+# Compares the last JVM rpm, 0.10.24 (system Java 25 + its AOT cache), with the native build on one Xvfb, logged in to the test
 # server, with the same warmed caches. Runs alternate between builds. Per run, in ms from launch:
 #   window  the window maps          content  the Libraries rows are drawn (the Swing fast-start panel, from cache)
 #   grid    a click on Movies, sent as soon as content shows, has opened the library grid (needs Compose running)
@@ -10,7 +10,7 @@
 set -u
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 fn=$HOME/.cache/finimal-native; out=$fn/bench; mkdir -p "$out"
-declare -A cmd=([rpm]="$fn/rpm/finimal" [native]="$repo/desktop/build/native/finimal-native/finimal.sh")
+declare -A cmd=([rpm]="$fn/rpm/finimal" [native]="$repo/desktop/build/native/finimal/finimal.sh")
 n=${1:-8}
 exec 2>/dev/null
 d=:93; Xvfb $d -screen 0 1600x1000x24 -nolisten tcp >/dev/null 2>&1 & xvfb=$!; sleep 1

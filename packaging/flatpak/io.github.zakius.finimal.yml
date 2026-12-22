@@ -1,5 +1,5 @@
-# The app is the jpackage image from `./gradlew :desktop:createReleaseDistributable`, Java runtime included. libmpv and
-# the libraries it needs beyond the runtime are built here, as in Celluloid's Flathub manifest, pinned and bumped
+# The app is the native image from tools/native-image/build-native.sh. libmpv and the libraries it needs beyond the
+# runtime are built here, as in Celluloid's Flathub manifest, pinned and bumped
 # through x-checker-data.
 # Build: tools/flatpak.sh
 app-id: io.github.zakius.finimal
@@ -10,7 +10,7 @@ command: finimal
 finish-args:
   - --share=network
   - --share=ipc
-  # Compose for Desktop draws through AWT, which is X11 only on Java 21 (XWayland on Wayland desktops).
+  # Compose for Desktop draws through AWT, which is X11 only (XWayland on Wayland desktops).
   - --socket=x11
   - --socket=pulseaudio
   # GPU: VA-API video decoding and Skia's OpenGL.
@@ -104,16 +104,14 @@ modules:
     buildsystem: simple
     build-commands:
       - cp -a app /app/finimal
-      - sed 's|@APPDIR@|/app/finimal|' finimal.sh | install -Dm755 /dev/stdin /app/bin/finimal
+      - mkdir -p /app/bin && ln -s /app/finimal/finimal.sh /app/bin/finimal
       - install -Dm644 io.github.zakius.finimal.desktop -t /app/share/applications
       - install -Dm644 io.github.zakius.finimal.metainfo.xml -t /app/share/metainfo
       - install -Dm644 finimal.svg /app/share/icons/hicolor/scalable/apps/io.github.zakius.finimal.svg
     sources:
       - type: dir
-        path: ../../desktop/build/compose/binaries/main-release/app/finimal
+        path: ../../desktop/build/native/finimal
         dest: app
-      - type: file
-        path: ../finimal.sh
       - type: file
         path: ../io.github.zakius.finimal.desktop
       - type: file

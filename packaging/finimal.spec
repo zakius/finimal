@@ -1,5 +1,5 @@
-# Fedora package for the tree tools/linux-packages.sh stages. Java and libmpv come from Fedora, so their fixes arrive
-# with system updates.
+# Fedora package for the tree tools/linux-packages.sh stages. libmpv comes from Fedora, so its fixes arrive with
+# system updates.
 # xz like the .deb: Ubuntu's rpmbuild (used in CI) defaults to gzip, which made the package 40% bigger.
 %global _binary_payload w9.xzdio
 
@@ -10,10 +10,11 @@ Summary:        Jellyfin client for movies and TV
 License:        GPL-3.0-only
 URL:            https://github.com/zakius/finimal
 ExclusiveArch:  x86_64
-# Otherwise rpm lists every library Skia links against as a requirement; the full Java package already brings X11 and fonts.
+# Otherwise rpm also lists the app's own JDK libraries, which no package provides. So this names by hand what the binary,
+# AWT and Skia load; fontconfig brings a font.
 AutoReqProv:    no
-Requires:       (java-25-openjdk or java-21-openjdk or java-latest-openjdk)
-Requires:       mpv-libs libglvnd-glx
+Requires:       mpv-libs libglvnd-glx libz.so.1()(64bit)
+Requires:       libX11 libXext libXi libXrandr libXrender libXtst fontconfig freetype
 
 %description
 A Jellyfin client that goes straight to your movie and TV libraries. It keeps play state locally, so series never
@@ -23,12 +24,8 @@ restart from episode 1, buffers to the end of the episode on disk, and plays thr
 cp -a %{stage}/. %{buildroot}/
 
 %post
-/usr/bin/finimal --train-aot >/dev/null 2>&1 || :
-
-%postun
-if [ "$1" -eq 0 ]; then
-  rm -f /opt/finimal/finimal-*.aot /opt/finimal/finimal-*.jsa
-fi
+# Up to 0.10.24 the package ran on Java and wrote a class cache here, which rpm doesn't know about.
+rm -f /opt/finimal/finimal-*.aot /opt/finimal/finimal-*.jsa
 
 %files
 /opt/finimal

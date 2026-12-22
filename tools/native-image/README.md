@@ -1,18 +1,29 @@
 # GraalVM native image of the desktop app (Linux)
 
-An optional extra download in each release, next to the .deb, .rpm and Flatpak. It installs per user beside the regular
-build and shares its settings. Once it has proven reliable it is meant to replace them.
+The only Linux build: the .deb, .rpm and Flatpak all install it. Windows still runs on the JVM.
 
 ## Build
 
 ```sh
-tools/native-image/build-native.sh    # about a minute and 7 GB of RAM; prints the app folder
+tools/native-image/build-native.sh    # a few minutes and 7 GB of RAM; prints the app folder
 ```
 
-The app folder is `desktop/build/native/finimal-native`: the binary, the JDK libraries it loads, Skia, jnidispatch,
-`finimal.sh`, which starts it, and `install.sh`. The release download, `dist/finimal-<version>-linux-x64-native.tar.xz`,
-is that folder. It needs only the system's libmpv and X11. The `linux-native` CI job builds it on every run and runs
-`smoke.sh` in clean Ubuntu and Fedora containers: the player check, then the window must show and keep running.
+The app folder is `desktop/build/native/finimal`: the binary, the JDK libraries it loads, Skia, jnidispatch and
+`finimal.sh`, which starts it. `tools/linux-packages.sh` and `tools/flatpak.sh` package it. CI installs the .deb and .rpm
+in clean containers and runs `smoke.sh` there: the player check, then the window must show and keep running.
+
+## Check a change in the native build
+
+`finimal-verify` runs the app on the JVM, which hides what the image lacks. To drive the native build, put its launcher
+in place of the java command line, then run the journeys:
+
+```sh
+echo "$PWD/desktop/build/native/finimal/finimal.sh" > desktop/build/verify-run-command.txt
+finimal-verify launch && tools/native-image/journey.sh && finimal-verify stop
+```
+
+Then look for `NoSuchMethodError`, `ClassNotFoundException` and `Missing...Error` in the run's `evidence/app.log`: AWT
+logs them and carries on. `doctor` fails its jar check on this build. `finimal-verify build` goes back to the JVM.
 
 ## Refresh the config after a code or dependency change
 
@@ -26,14 +37,15 @@ with a missing class or method. Re-trace after changes:
    `FAKE_BUS=screensaver` and a playback, and with `launch --logged-out` and a login. Each run merges into `config/`.
 3. Run `finimal-verify build` again, so verification uses the JVM command line.
 
-`startup-bench.sh` compares start, first click, navigation latency, CPU and memory with the rpm build.
+`startup-bench.sh` compares start, first click, navigation latency, CPU and memory with 0.10.24, the last rpm that ran
+on Java.
 
 `fake-bus.py` stands in for the desktop portal and org.freedesktop.ScreenSaver, so the D-Bus inhibit is traced too.
 
 ## What doesn't come from the trace
 
-- Skia never gets an OpenGL context on Xvfb, so the agent sees only software rendering. `extra/` lists every class that
-  Skia's native code looks up (from the strings in `libskiko-linux-x64.so`), so the GL path on a real display works too.
+- Traces run on Xvfb, which gives Skia no OpenGL context and never reports an X error. The code for both looks up classes
+  through JNI that no trace shows. `JniConfig.java` reads those names from the native libraries on every build.
 - AWT reads `java.home/lib`. `finimal.sh` sets `java.home` to the app folder, and the build puts the JDK's `libjawt.so`
   in `lib/`. With no `lib` folder, the font setup skips fontconfig and fails with "Fontconfig head is null".
 - AWT names the X11 window class after the bottom frame of the startup stack, which in a native image is a generated

@@ -72,7 +72,7 @@ The desktop app has the same screens and plays through mpv. [Releases](https://g
 | `finimal-*.x86_64.rpm` | Fedora: `sudo dnf install ./finimal-*.x86_64.rpm` |
 | `finimal-*-x86_64.flatpak` | Any distribution with Flatpak: `flatpak install --user finimal-*-x86_64.flatpak` |
 
-The .deb and .rpm run on your distribution's Java (21 or newer) and libmpv, so their updates come with the system's. The Flatpak carries its own.
+All three contain the same program and need no Java. The .deb and .rpm use your distribution's libmpv, so its updates come with the system's. The Flatpak carries its own.
 
 ### Windows
 
@@ -104,6 +104,8 @@ The desktop app (Linux and Windows) shares the Android app's screens and plays t
 tools/flatpak.sh                # the Linux Flatpak into dist/, built in Docker; libmpv is built inside
 tools/linux-packages.sh         # the .deb and .rpm into dist/
 ```
+
+Both Linux scripts first compile the app to a native program with GraalVM, in Docker ([tools/native-image](tools/native-image/README.md)). With `--no-build` they reuse the last one.
 
 ## License
 

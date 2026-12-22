@@ -1,7 +1,8 @@
 name: release
 
-# Pull requests: tests and a debug build.
-# Pushes to main: tests, an unsigned release build and the Flatpak, which fill the Gradle and flatpak-builder caches.
+# Pull requests: tests, a debug build, and the .deb and .rpm.
+# Pushes to main: tests, an unsigned release build and the Linux packages, which fill the Gradle and flatpak-builder
+# caches.
 # v* tags: tests and all packages in parallel jobs, then a GitHub release once every job passes. A tag on a commit whose
 # main run has not passed fails at once: tools/ship.sh pushes main, waits, then pushes the tag. The release notes are
 # the release commit's message body followed by the generated changelog.
@@ -121,11 +122,11 @@ jobs:
           name: apks
           path: dist/finimal-*.apk
 
-  # The jpackage app image, Java runtime included. It is tarred because artifact upload drops the executable bit.
-  desktop-image:
-    if: github.event_name == 'push'
+  # The GraalVM native image (tools/native-image) that the .deb, .rpm and Flatpak install. It is tarred because artifact
+  # upload drops the executable bit.
+  linux-native:
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -133,21 +134,18 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v5
-      # skiaCheck verifies that Skia with trimmed ICU data still breaks text like the original (desktop/build.gradle.kts).
-      - run: ./gradlew :desktop:createReleaseDistributable :desktop:skiaCheck && tar -C desktop/build/compose/binaries/main-release -cf desktop-image.tar app
+      - run: tools/native-image/build-native.sh && tar -C desktop/build/native -cf linux-native.tar finimal
+      # Skia with trimmed ICU data still breaks text like the original (desktop/build.gradle.kts).
+      - run: ./gradlew :desktop:skiaCheck
       - uses: actions/upload-artifact@v7
         with:
-          name: desktop-image
-          path: desktop-image.tar
-      # ProGuard obfuscates the desktop classes; the release publishes the mapping so retrace can decode stack traces.
-      - uses: actions/upload-artifact@v7
-        with:
-          name: desktop-mapping
-          path: desktop/build/proguard-mapping.txt
+          name: linux-native
+          path: linux-native.tar
 
   # Builds libmpv and FFmpeg; flatpak-builder's cache keeps them until the manifest changes.
   flatpak:
-    needs: desktop-image
+    if: github.event_name == 'push'
+    needs: linux-native
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     container:
@@ -157,8 +155,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: desktop-image
-      - run: mkdir -p desktop/build/compose/binaries/main-release && tar -C desktop/build/compose/binaries/main-release -xf desktop-image.tar
+          name: linux-native
+      - run: mkdir -p desktop/build/native && tar -C desktop/build/native -xf linux-native.tar
       - run: tools/metainfo.sh
       # The image's runtimes sit in a read-only image layer, where overlayfs can't rename them. Once Flathub has newer
       # runtimes, flatpak-builder's update fails with "Invalid cross-device link". A copy lands in the writable layer.
@@ -177,9 +175,11 @@ jobs:
           name: flatpak
           path: finimal-x86_64.flatpak
 
-  # .deb and .rpm that run on the distribution's Java and libmpv. Each is installed and checked before publishing.
+  # .deb and .rpm that play through the distribution's libmpv. Each is installed and smoke-tested before publishing. The
+  # smoke test sees only the start: a reflection or JNI use missing from tools/native-image/config fails when a user
+  # reaches it.
   linux-packages:
-    needs: desktop-image
+    needs: linux-native
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     env:
@@ -189,28 +189,32 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: desktop-image
-      - run: mkdir -p desktop/build/compose/binaries/main-release && tar -C desktop/build/compose/binaries/main-release -xf desktop-image.tar
+          name: linux-native
+      - run: mkdir -p desktop/build/native && tar -C desktop/build/native -xf linux-native.tar
       # With no rpmbuild on the runner, the script builds the .rpm in a Fedora container, avoiding the slow apt mirror.
-      - run: tools/linux-packages.sh --no-gradle
-      # Clean containers instead of the runner: no background upgrades hold the apt lock, and no preinstalled JDK hides
-      # a missing dependency. All three start at once; the next steps follow each one's output with its own time limit.
+      - run: tools/linux-packages.sh --no-build
+      # Clean containers instead of the runner: no background upgrades hold the apt lock, and no preinstalled library
+      # hides a missing dependency. ldd runs before Xvfb goes in, as that brings X11 libraries of its own.
+      # All three start at once; the next steps follow each one's output with its own time limit.
       # --init because bash execs its last command, which made `timeout` PID 1, and the Fedora container exited with 125.
       - name: Start the install checks
         timeout-minutes: 5
         run: |
-          deb='apt-get update -q > /dev/null && apt-get install -y -q /dist/finimal_*_amd64.deb > /tmp/apt.log || { tail -40 /tmp/apt.log; exit 1; }; timeout 120 finimal --check-player'
-          docker run -d --init --name ubuntu -e DEBIAN_FRONTEND=noninteractive -v "$PWD/dist:/dist:ro" ubuntu:26.04 bash -c "$deb" &
-          docker run -d --init --name debian -e DEBIAN_FRONTEND=noninteractive -v "$PWD/dist:/dist:ro" debian:trixie bash -c "$deb" &
-          docker run -d --init --name fedora -v "$PWD/dist:/dist:ro" fedora:latest bash -c 'dnf -q -y install /dist/finimal-*.rpm && timeout 120 finimal --check-player' &
+          check='! LD_LIBRARY_PATH=/opt/finimal ldd /opt/finimal/finimal /opt/finimal/*.so 2> /dev/null | grep "not found"'
+          deb="apt-get update -q > /dev/null && apt-get install -y -q --no-install-recommends /dist/finimal_*_amd64.deb > /tmp/apt.log || { tail -40 /tmp/apt.log; exit 1; }; $check && apt-get install -y -q --no-install-recommends xvfb x11-utils > /dev/null && /smoke.sh"
+          rpm="dnf -q -y install /dist/finimal-*.rpm > /dev/null && $check && dnf -q -y install xorg-x11-server-Xvfb xwininfo > /dev/null && /smoke.sh"
+          run() { docker run -d --init --name "$1" -e DEBIAN_FRONTEND=noninteractive -v "$PWD/dist:/dist:ro" -v "$PWD/tools/native-image/smoke.sh:/smoke.sh:ro" "$2" bash -c "$3"; }
+          run ubuntu ubuntu:26.04 "$deb" &
+          run debian debian:trixie "$deb" &
+          run fedora fedora:latest "$rpm" &
           wait
-      - name: Install the .deb on Ubuntu 26.04 and check the player
+      - name: Install the .deb on Ubuntu 26.04 and smoke-test it
         timeout-minutes: 10
         run: docker logs -f ubuntu; exit $(docker wait ubuntu)
-      - name: Install the .deb on Debian 13 and check the player
+      - name: Install the .deb on Debian 13 and smoke-test it
         timeout-minutes: 10
         run: docker logs -f debian; exit $(docker wait debian)
-      - name: Install the .rpm on Fedora and check the player
+      - name: Install the .rpm on Fedora and smoke-test it
         timeout-minutes: 10
         run: docker logs -f fedora; exit $(docker wait fedora)
       - uses: actions/upload-artifact@v7
@@ -219,34 +223,6 @@ jobs:
           path: |
             dist/finimal_*_amd64.deb
             dist/finimal-*.rpm
-
-  # The optional native build (tools/native-image), smoke-tested in clean Ubuntu and Fedora containers. Its config comes
-  # from traces of the main paths; a code change on a path outside them can break it, which the smoke test may not see.
-  linux-native:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 21
-      - uses: gradle/actions/setup-gradle@v5
-      - run: tools/native-image/build-native.sh
-      - name: Smoke test on Ubuntu 26.04 and Fedora
-        timeout-minutes: 10
-        run: |
-          mkdir smoke && tar -C smoke -xJf dist/finimal-*-linux-x64-native.tar.xz
-          run() { docker run -d --init --name "$1" -e DEBIAN_FRONTEND=noninteractive -v "$PWD/smoke:/app:ro" -v "$PWD/tools/native-image/smoke.sh:/smoke.sh:ro" "$2" bash -c "$3 && /smoke.sh /app/finimal-native"; }
-          run ubuntu ubuntu:26.04 'apt-get update -q > /dev/null && apt-get install -y -q --no-install-recommends libmpv2 xvfb x11-utils > /dev/null'
-          run fedora fedora:latest 'dnf -q -y install mpv-libs xorg-x11-server-Xvfb xwininfo > /dev/null'
-          rc=0
-          for c in ubuntu fedora; do echo "== $c"; docker logs -f "$c"; [ "$(docker wait "$c")" = 0 ] || rc=1; done
-          exit $rc
-      - uses: actions/upload-artifact@v7
-        with:
-          name: linux-native
-          path: dist/finimal-*-linux-x64-native.tar.xz
 
   # Two Windows builds, each as an MSI and a portable zip. The full build bundles its Java runtime and libmpv-2.dll
   # (Windows has no system libmpv); the small one finds or downloads both (tools/windows-packages.sh).
@@ -340,6 +316,11 @@ jobs:
           path: |
             dist/finimal-*.msi
             dist/finimal-*-windows-x64*.zip
+      # ProGuard obfuscates the Windows classes; the release publishes the mapping so retrace can decode stack traces.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-mapping
+          path: desktop/build/proguard-mapping.txt
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -347,7 +328,7 @@ jobs:
           path: windows-screen.png
 
   publish:
-    needs: [app, test, flatpak, linux-packages, linux-native, windows]
+    needs: [app, test, flatpak, linux-packages, windows]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -374,20 +355,16 @@ jobs:
           path: dist
       - uses: actions/download-artifact@v8
         with:
-          name: linux-native
-          path: dist
-      - uses: actions/download-artifact@v8
-        with:
-          name: desktop-mapping
+          name: windows-mapping
           path: dist
       - run: mv dist/finimal-x86_64.flatpak "dist/finimal-${GITHUB_REF_NAME#v}-x86_64.flatpak"
-      - run: mv dist/proguard-mapping.txt "dist/finimal-${GITHUB_REF_NAME#v}-desktop-mapping.txt"
+      - run: mv dist/proguard-mapping.txt "dist/finimal-${GITHUB_REF_NAME#v}-windows-mapping.txt"
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           git log -1 --format=%b --fixed-strings --grep "Release ${GITHUB_REF_NAME#v}" | grep -v '^Co-Authored-By' > "$RUNNER_TEMP/notes.md"
-          gh release create "$GITHUB_REF_NAME" dist/finimal-*.apk dist/finimal-*.flatpak dist/finimal_*.deb dist/finimal-*.rpm dist/finimal-*.msi dist/finimal-*-windows-x64*.zip dist/finimal-*-linux-x64-native.tar.xz dist/finimal-*-desktop-mapping.txt --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
+          gh release create "$GITHUB_REF_NAME" dist/finimal-*.apk dist/finimal-*.flatpak dist/finimal_*.deb dist/finimal-*.rpm dist/finimal-*.msi dist/finimal-*-windows-x64*.zip dist/finimal-*-windows-mapping.txt --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
       - name: Update repo.zakius.xyz
         env:
           GH_TOKEN: ${{ secrets.REPO_DISPATCH_TOKEN }}

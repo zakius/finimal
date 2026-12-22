@@ -1,16 +1,19 @@
 #!/bin/bash
-# Compiles the desktop app with native-image in finimal-graal:local from config/ and extra/, assembles the app folder
-# in desktop/build/native/finimal-native and packs it as dist/finimal-<version>-linux-x64-native.tar.xz. See README.md.
+# Compiles the desktop app with native-image in finimal-graal:local and assembles the app folder in
+# desktop/build/native/finimal, which the .deb, .rpm and Flatpak install. See README.md.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 version=$(sed -n 's/^finimal.versionName=//p' "$repo/gradle.properties")
-V="$repo/.claude/skills/verify-finimal/finimal-verify"
-"$V" build >/dev/null
+"$repo/.claude/skills/verify-finimal/finimal-verify" build >/dev/null
+(cd "$repo" && ./gradlew -q :desktop:nativeLibs)
 cp=$(sed -n '/^-cp$/{n;p}' "$repo/desktop/build/verify-run-command.txt")
 gradle_home=${GRADLE_USER_HOME:-$HOME/.gradle}
 out="$repo/desktop/build/native"
-rm -rf "$out"; mkdir -p "$out/image" "$out/finimal-native/lib" "$out/finimal-native/resources"
+app="$out/finimal"
+rm -rf "$out"; mkdir -p "$out/image" "$out/jni" "$app/lib" "$app/resources" "$app/legal/graalvm"
+# Skia's and JNA's libraries, prepared by :desktop:nativeLibs.
+cp "$repo"/desktop/build/native-libs/*.so "$app/"
 docker build -q -t finimal-graal:local "$here" >/dev/null
 # Locale data only for English and Polish (44 MB less than all): track language names and number formats follow the
 # system language only for the locales included.
@@ -19,29 +22,24 @@ docker build -q -t finimal-graal:local "$here" >/dev/null
 docker run --rm --name "finimal-native-build-$$" -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$repo:$repo" -v "$gradle_home/caches:$gradle_home/caches:ro" \
   finimal-graal:local bash -c '
+    set -e
+    here=$1 cp=$2 out=$3 app=$4 jdk=/opt/graalvm
+    java -cp "$cp" "$here/JniConfig.java" "$jdk"/lib/lib{awt,awt_xawt,awt_headless,fontmanager,javajpeg,lcms,jawt}.so \
+      "$app"/*.so > "$out/jni/reachability-metadata.json"
     native-image -J-Xmx10g --no-fallback -march=compatibility --enable-native-access=ALL-UNNAMED \
       --add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED \
-      -H:ConfigurationFileDirectories="$1/config,$1/extra" -H:IncludeLocales=en,pl \
-      -cp "$2" com.zakius.finimal.desktop.MainKt -o "$3/image/finimal" &&
-    cp /opt/graalvm/lib/libjawt.so "$3/finimal-native/lib/" &&
-    mkdir -p "$3/finimal-native/legal/graalvm" &&
-    cp -r /opt/graalvm/LICENSE.txt /opt/graalvm/LICENSE_NATIVEIMAGE.txt /opt/graalvm/THIRD_PARTY_LICENSE.txt /opt/graalvm/legal/. \
-      "$3/finimal-native/legal/graalvm/" &&
-    v=$(sed -n "s/^JAVA_RUNTIME_VERSION=\"\(.*\)\"/\1/p" /opt/graalvm/release) &&
+      -H:ConfigurationFileDirectories="$here/config,$here/extra,$out/jni" -H:IncludeLocales=en,pl \
+      -cp "$cp" com.zakius.finimal.desktop.MainKt -o "$out/image/finimal"
+    # AWT reads java.home/lib: Skia loads libjawt.so from there (native-image does not emit it), and the font setup asks
+    # fontconfig only when that folder exists.
+    cp "$jdk/lib/libjawt.so" "$app/lib/"
+    cp -r "$jdk"/{LICENSE,LICENSE_NATIVEIMAGE,THIRD_PARTY_LICENSE}.txt "$jdk"/legal/. "$app/legal/graalvm/"
+    v=$(sed -n "s/^JAVA_RUNTIME_VERSION=\"\(.*\)\"/\1/p" "$jdk/release")
     echo "The binary contains the runtime of GraalVM Community $v (source: https://github.com/graalvm/graalvm-ce-builds/releases)." \
-      > "$3/finimal-native/legal/graalvm/SOURCE"' _ "$here" "$cp" "$out"
-app="$out/finimal-native"
+      > "$app/legal/graalvm/SOURCE"' _ "$here" "$cp" "$out" "$app"
 cp -a "$out/image/." "$app/"
-# AWT reads java.home/lib: Skia's JAWT loads libjawt.so from there (native-image doesn't emit it), and the font setup
-# asks fontconfig only when that folder exists.
-skiko=$(tr ':' '\n' <<<"$cp" | grep skiko-awt-runtime-linux-x64)
-unzip -q -o -j "$skiko" libskiko-linux-x64.so -d "$app"
-unzip -q -o -j "$repo/desktop/build/jna/jna.jar" com/sun/jna/linux-x86-64/libjnidispatch.so -d "$app"
+rm "$app/libinstrument.so" # only Java agents load it, and it needs a libjli.so that native-image doesn't emit
+cp "$repo/LICENSE" "$app/legal/"
 sed "s|@VERSION@|$version|" "$here/finimal.sh" > "$app/finimal.sh"
 chmod 755 "$app/finimal.sh"
-cp "$here/install.sh" "$here/io.github.zakius.finimal.native.desktop" "$app/"
-cp "$repo/LICENSE" "$app/legal/"
-cp "$repo/packaging/finimal.svg" "$app/io.github.zakius.finimal.svg"
-mkdir -p "$repo/dist"
-tar -C "$out" -cJf "$repo/dist/finimal-$version-linux-x64-native.tar.xz" finimal-native
 echo "$app"

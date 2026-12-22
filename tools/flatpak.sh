@@ -1,11 +1,11 @@
 #!/bin/bash
 # Builds the Linux Flatpak bundle dist/finimal-<version>-x86_64.flatpak. flatpak-builder runs in Flathub's CI image
 # (Docker), so nothing needs installing on the host. Install the bundle with `flatpak install --user <file>`.
-# Usage: tools/flatpak.sh [--no-gradle]
+# Usage: tools/flatpak.sh [--no-build]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^finimal.versionName=//p' gradle.properties)
-[ "${1:-}" = --no-gradle ] || ./gradlew -q :desktop:createReleaseDistributable
+[ "${1:-}" = --no-build ] || tools/native-image/build-native.sh
 tools/metainfo.sh
 mkdir -p dist
 # flatpak-builder keeps its state in .flatpak-builder between runs, so libmpv and FFmpeg build only once.

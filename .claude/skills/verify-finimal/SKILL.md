@@ -32,6 +32,8 @@ $V launch --logged-out   # no seeded login: the app opens on the Login screen (r
 
 `launch` creates a run under `~/.cache/finimal-verify/<run-id>/` (`FV_ROOT` overrides it; not `/tmp`, a RAM tmpfs here). It starts its own `Xvfb` on the first free display from `:77` (1600x1000). It logs in to the server with curl and seeds `settings.json` with the keys a UI login writes (`baseUrl`, `token`, dashed `userId`, `accounts`, `deviceId`). Then it starts the app with private `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME` and `FINIMAL_MPV_LOG`. It prints `ready` only after OCR sees the `Movies` library on the Libraries screen, so ready means usable, not just a window. A failed launch leaves `launch-failed.png` and `app.log` in the evidence dir. Cold start takes about 5 s at low load.
 
+This runs the app on the JVM. Linux releases ship a native image, where a reflection or JNI use that the build doesn't know about fails at run time. After a dependency update or a change that adds reflection, serialization or native calls, check the native build too: `tools/native-image/README.md`.
+
 Each launch is a separate run, so two runs can coexist. Commands act on the last launched run; set `FV_RUN=<run-id>` to address another one. The server is shared, so two runs that change the same item's played state interfere.
 
 To verify the login itself, use `launch --logged-out` and drive the Login screen (`features/login.md`). After that login, `api` and `doctor` use the token the app saved.

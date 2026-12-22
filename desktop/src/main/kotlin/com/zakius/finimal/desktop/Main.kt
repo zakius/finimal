@@ -25,7 +25,6 @@ import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
     if ("--check-player" in args) exitProcess(ComposeHost.checkPlayer())
-    if ("--train-aot" in args) exitProcess(trainAot())
 
     // Must be set before any AWT Window/Frame peer is created.
     System.setProperty("sun.awt.noerasebackground", "true")
@@ -339,63 +338,4 @@ private fun pressEscape() {
     for (id in listOf(KeyEvent.KEY_PRESSED, KeyEvent.KEY_RELEASED)) {
         kfm.dispatchKeyEvent(KeyEvent(target, id, now, 0, KeyEvent.VK_ESCAPE, KeyEvent.CHAR_UNDEFINED))
     }
-}
-
-/**
- * Headless training entry point invoked by the `.rpm` / `.deb` post-install hook (`finimal --train-aot`) to
- * pre-build the local Project Leyden AOT cache (Java 25+) or AppCDS archive (Java 21–24) so even the very first
- * launch after installing or upgrading starts at full speed. Touches only a temporary file, never user config.
- */
-private fun trainAot(): Int = try {
-    System.setProperty("java.awt.headless", "true")
-    System.setProperty("sun.awt.noerasebackground", "true")
-    val tmp = java.io.File.createTempFile("finimal-train-", ".json")
-    try {
-        tmp.writeText("""{"baseUrl":"http://localhost:8096","token":"t","userId":"00000000-0000-0000-0000-000000000001","userName":"User","accountCount":1,"window.dark":true,"window.uiScale":1,"accounts":"[{\"userId\":\"00000000-0000-0000-0000-000000000001\",\"name\":\"User\",\"token\":\"t\"}]"}""")
-        val store = com.zakius.finimal.JsonFileStore(tmp)
-        val prefs = com.zakius.finimal.Prefs(store)
-        prefs.accountCount
-        prefs.currentUserName()
-        prefs.accounts()
-        App.sha1Hex("http://localhost:8096\u000000000000-0000-0000-0000-000000000001")
-        LinuxEnv.parseXftDpi("Xft.dpi: 192\n")
-        WindowControl.fit(java.awt.Rectangle(0, 0, 1280, 800), false, java.awt.Rectangle(0, 0, 1920, 1080), listOf(java.awt.Rectangle(0, 0, 1920, 1080)))
-        // Pre-link Swing frame & event-queue classes without instantiating a native display peer.
-        listOf(
-            "javax.swing.JFrame",
-            "javax.swing.JRootPane",
-            "javax.swing.JLayeredPane",
-            "javax.swing.JPanel",
-            "javax.swing.SwingUtilities",
-            "javax.swing.RepaintManager",
-            "javax.swing.Timer",
-        ).forEach { catching { Class.forName(it) } }
-        // Warm Java2D, FontManager, Marlin, and Swing FastStart rendering without requiring an X11 display.
-        FastFonts.warm(1.0)
-        FastFonts.warm(2.0)
-        val darkColors = FastColors.of(true)
-        val lightColors = FastColors.of(false)
-        val dummyEntries = listOf(
-            LibraryEntry("00000000-0000-0000-0000-000000000001", "Movies"),
-            LibraryEntry("00000000-0000-0000-0000-000000000002", "Shows"),
-        )
-        val libPanel = LibrariesFastPanel(darkColors, dummyEntries, "User", {}, {}, {})
-        libPanel.setSize(640, 400)
-        val img = java.awt.image.BufferedImage(640, 400, java.awt.image.BufferedImage.TYPE_INT_ARGB)
-        val g = img.createGraphics()
-        try {
-            libPanel.paint(g)
-            libPanel.updateColors(lightColors)
-            libPanel.paint(g)
-        } finally {
-            g.dispose()
-        }
-        libPanel.dispose()
-    } finally {
-        tmp.delete()
-    }
-    0
-} catch (e: Throwable) {
-    System.err.println("finimal --train-aot failed: $e")
-    1
 }
