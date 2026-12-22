@@ -367,7 +367,7 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
         val loadUrl = withContext(Dispatchers.IO) { url() }
         mpv.load(loadUrl, startMs / 1000.0)
         if (!transcoding) {
-            launch(Dispatchers.IO) {
+            launch(App.buffers) {
                 var len = DesktopMedia.lengthOf(item)
                 if (len <= 0) len = source.size ?: 0
                 val runtime = runtimeTicks()
@@ -389,7 +389,7 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
             }
             mpv.close()
             DesktopMedia.playing = null
-            App.platform.scope.launch(Dispatchers.IO) { DesktopMedia.stopBuffer() }
+            App.platform.scope.launch(App.buffers) { DesktopMedia.stopBuffer() }
         }
     }
 
