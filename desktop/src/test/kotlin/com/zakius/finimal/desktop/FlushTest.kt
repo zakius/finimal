@@ -6,6 +6,7 @@ import com.zakius.finimal.KeyValueStore
 import com.zakius.finimal.Platform
 import com.zakius.finimal.Server
 import finimal.core.PlayState
+import java.io.File
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.UUID
@@ -50,8 +51,7 @@ class FlushTest {
         origin.stop(0)
     }
 
-    @Test fun aFlushAfterLeavingThePlayerWaitsForTheStopThatIsStillBeingSaved() = runBlocking {
-        val dir = Files.createTempDirectory("flush-test").toFile()
+    private fun usePlatform(dir: File) {
         val values = java.util.concurrent.ConcurrentHashMap<String, Any>()
         App.platform = object : Platform by DesktopPlatform {
             override val appFiles = dir
@@ -68,6 +68,35 @@ class FlushTest {
         }
         // App.prefs may already be bound to another test's store.
         App.prefs.login("http://127.0.0.1:${origin.address.port}", "token", UUID.randomUUID().toString(), "Viewer")
+    }
+
+    @Test fun aFlushAfterSwitchingAccountsPushesTheNewAccountsStates() = runBlocking {
+        val dir = Files.createTempDirectory("flush-test").toFile()
+        usePlatform(dir)
+        try {
+            val server = Server()
+            val first = App.prefs.accounts().last()
+            val other = first.copy(userId = UUID.randomUUID().toString(), token = "other")
+            App.pending.put(UUID.randomUUID().toString(), PlayState(5, played = false, lastPlayedMs = 1))
+            val running = async(Dispatchers.IO) { server.flush() }
+            assertTrue(asked.await(10, TimeUnit.SECONDS))
+            server.switchTo(other)
+            val pending = UUID.randomUUID().toString()
+            App.pending.put(pending, PlayState(5, played = false, lastPlayedMs = 1))
+            val afterSwitch = async(start = CoroutineStart.UNDISPATCHED) { server.flush() }
+            answer.countDown()
+            running.await()
+            afterSwitch.await()
+            assertTrue(pending.replace("-", "") in asks.last(), "the second flush asked about the new account's item")
+        } finally {
+            dir.deleteRecursively()
+        }
+        Unit
+    }
+
+    @Test fun aFlushAfterLeavingThePlayerWaitsForTheStopThatIsStillBeingSaved() = runBlocking {
+        val dir = Files.createTempDirectory("flush-test").toFile()
+        usePlatform(dir)
         val server = Server()
         val saveStop = CountDownLatch(1)
         try {

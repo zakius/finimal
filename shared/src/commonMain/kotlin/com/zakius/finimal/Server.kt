@@ -171,6 +171,7 @@ class Server {
             val user = auth.user!!
             prefs.login(base, token, user.id.toString(), user.name.orEmpty())
         }
+        recordVersion.incrementAndGet() // A running flush pushes the other account's states, so it is not one to join.
         api.update(baseUrl = base, accessToken = auth.accessToken)
         App.downloads?.accountChanged()
         App.sessionExpired = false
@@ -182,6 +183,7 @@ class Server {
         recorded.clear()
         AppCache.clear()
         synchronized(App) { prefs.switchTo(a) }
+        recordVersion.incrementAndGet() // As in login.
         api.update(accessToken = a.token)
         App.downloads?.accountChanged()
         App.sessionExpired = false
