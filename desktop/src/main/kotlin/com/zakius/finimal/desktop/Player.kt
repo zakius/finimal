@@ -102,6 +102,7 @@ import finimal.core.ResumeGuard
 import finimal.core.TICKS_PER_MS
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -266,6 +267,7 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
     var seeked by remember { mutableStateOf(false) }
     // What the last progress report sent. Leaving paused at that spot is an idle stop (Server.reportStop).
     var reportedTicks by remember { mutableLongStateOf(-1L) }
+    var seekReport by remember { mutableStateOf<Job?>(null) }
     var resumedAt by remember { mutableStateOf<Long?>(null) }
     var creditsDone by remember { mutableStateOf(false) }
     var ended by remember { mutableStateOf(false) }
@@ -293,7 +295,9 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
     fun seekTo(ms: Long, exact: Boolean = true) {
         seeked = true
         mpv.seek(ms / 1000.0, exact)
-        scope.launch {
+        // A held arrow key seeks many times a second. Only where it ends is worth a report, which costs a disk sync and a request.
+        seekReport?.cancel()
+        seekReport = scope.launch {
             delay(500)
             report()
         }
