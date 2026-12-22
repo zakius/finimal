@@ -70,9 +70,9 @@ internal object ComposeHost {
     /**
      * Pre-warms Coil, Skiko native library, and FontMgr on a background thread after the fast first frame paints, then
      * draws the first screens off-screen. The first such frame loads and links the Compose, Material3 and Coil classes and
-     * looks up the fonts, which otherwise took about 250 ms of the first click on the UI thread. The rest repeat it until
-     * the JIT has compiled the code: interpreted, the first library took another 200 ms to open and dropped frames when
-     * it scrolled.
+     * looks up the fonts, which otherwise took about 250 ms of the first click on the UI thread. On a JVM the rest repeat
+     * it until the JIT has compiled the code: interpreted, the first library took another 200 ms to open and dropped
+     * frames when it scrolled. A native image is compiled already, so there one frame does.
      *
      * Must finish before [prepare]. Once the window has a Compose scene, the UI thread tells every scene about state
      * changes, and one that lives on this thread throws.
@@ -81,10 +81,10 @@ internal object ComposeHost {
         registerImageLoader()
         catching { SkikoLibrary.load() }
         catching { FontMgr.default }
-        catching { repeat(WARM_FRAMES) { drawWarmFrame(density) } }
+        catching { repeat(warmFrames) { drawWarmFrame(density) } }
     }
 
-    private const val WARM_FRAMES = 9
+    private val warmFrames = if (System.getProperty("org.graalvm.nativeimage.imagecode") == null) 9 else 1
 
     private fun drawWarmFrame(density: Float) = synchronized(warmFrame) {
         if (mounting) return@synchronized
