@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
+import androidx.compose.ui.unit.IntSize
 import com.sun.jna.Callback
 import com.sun.jna.Library
 import com.sun.jna.Memory
@@ -20,6 +21,11 @@ import kotlin.concurrent.read
 import kotlin.concurrent.write
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
@@ -73,7 +79,9 @@ private object Lib {
         } else {
             listOf("libmpv.so.2", "mpv", "mpv-2", "mpv-1")
         }
-        val loaded = names.firstNotNullOfOrNull { name -> catching { Native.load(name, LibMpv::class.java) }.getOrNull() }
+        // mpv's strings are UTF-8 everywhere. JNA would use the system's charset, which on Windows is a legacy code page.
+        val options = mapOf(Library.OPTION_STRING_ENCODING to "UTF-8")
+        val loaded = names.firstNotNullOfOrNull { name -> catching { Native.load(name, LibMpv::class.java, options) }.getOrNull() }
         loaded ?: throw UnsatisfiedLinkError("libmpv not found (tried ${names.joinToString()}). On Linux install libmpv2.")
     }
 }
@@ -94,6 +102,37 @@ private const val RENDER_PARAM_SW_FORMAT = 18
 private const val RENDER_PARAM_SW_STRIDE = 19
 private const val RENDER_PARAM_SW_POINTER = 20
 private const val RENDER_UPDATE_FRAME = 1L
+private const val MIN_SUBTITLED_HEIGHT = 1080
+
+/**
+ * The size mpv renders at for a canvas. It has the canvas's shape, so mpv letterboxes the video and places subtitles in
+ * the bars as if it drew the whole canvas, but it is small enough that the video isn't enlarged: mpv would do that on the
+ * CPU, and the GPU does it for free. Subtitles are drawn at this size too, so while they show it keeps at least
+ * [MIN_SUBTITLED_HEIGHT] lines: text enlarged from a 480p frame is blurry.
+ * A [videoWidth] or [videoHeight] of 0 means the video's size isn't known yet.
+ */
+internal fun renderSize(canvasWidth: Int, canvasHeight: Int, videoWidth: Int, videoHeight: Int, subtitles: Boolean): IntSize {
+    val canvas = IntSize(canvasWidth, canvasHeight)
+    if (canvasWidth <= 0 || canvasHeight <= 0 || videoWidth <= 0 || videoHeight <= 0) return canvas
+    // The side the video fills gets the video's exact size, so mpv only converts colours. The other side rounds up, so it
+    // can't squeeze the video by a pixel.
+    val fillsWidth = canvasWidth.toLong() * videoHeight <= canvasHeight.toLong() * videoWidth
+    val size = if (fillsWidth) {
+        IntSize(videoWidth, scaleUp(canvasHeight, videoWidth, canvasWidth))
+    } else {
+        IntSize(scaleUp(canvasWidth, videoHeight, canvasHeight), videoHeight)
+    }
+    val minHeight = if (subtitles) minOf(MIN_SUBTITLED_HEIGHT, canvasHeight) else 0
+    return when {
+        size.width >= canvasWidth || size.height >= canvasHeight -> canvas
+        size.height < minHeight -> IntSize(scaleUp(canvasWidth, minHeight, canvasHeight), minHeight)
+        else -> size
+    }
+}
+
+/** [n] * [numerator] / [denominator], rounded up. */
+private fun scaleUp(n: Int, numerator: Int, denominator: Int): Int =
+    ((n.toLong() * numerator + denominator - 1) / denominator).toInt()
 
 /**
  * One libmpv player drawing into Skia bitmaps through mpv's software renderer, so Compose draws our controls over it.
@@ -130,8 +169,11 @@ class Mpv(options: Map<String, String>) {
     private val renderSignal = Any()
     @Volatile private var dirty = false
     @Volatile private var closed = false
-    @Volatile private var targetW = 0
-    @Volatile private var targetH = 0
+    @Volatile private var canvasW = 0
+    @Volatile private var canvasH = 0
+    @Volatile private var videoW = 0
+    @Volatile private var videoH = 0
+    @Volatile private var subtitles = false
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
     private fun signalRender() = (renderSignal as Object).notifyAll()
 
@@ -139,11 +181,11 @@ class Mpv(options: Map<String, String>) {
     private fun awaitRender() = (renderSignal as Object).wait()
 
     // Held in a field because mpv's native reference doesn't keep it alive: JNA would garbage-collect a callback nothing in the JVM references.
-    private val updateCallback = LibMpv.UpdateCallback {
-        synchronized(renderSignal) {
-            dirty = true
-            signalRender()
-        }
+    private val updateCallback = LibMpv.UpdateCallback { requestRender() }
+
+    private fun requestRender() = synchronized(renderSignal) {
+        dirty = true
+        signalRender()
     }
 
     init {
@@ -159,6 +201,7 @@ class Mpv(options: Map<String, String>) {
         listOf("time-pos" to FORMAT_DOUBLE, "duration" to FORMAT_DOUBLE, "demuxer-cache-time" to FORMAT_DOUBLE, "pause" to FORMAT_FLAG,
             "paused-for-cache" to FORMAT_FLAG, "seeking" to FORMAT_FLAG, "eof-reached" to FORMAT_FLAG, "speed" to FORMAT_DOUBLE,
             "volume" to FORMAT_DOUBLE, "mute" to FORMAT_FLAG, "track-list/count" to FORMAT_DOUBLE, "core-idle" to FORMAT_FLAG,
+            "dwidth" to FORMAT_DOUBLE, "dheight" to FORMAT_DOUBLE, "current-tracks/sub/id" to FORMAT_DOUBLE,
         ).forEach { (name, format) -> lib.mpv_observe_property(ctx, 0, name, format) }
         val apiType = Memory(3).apply { setString(0, "sw") }
         val params = renderParams(listOf(RENDER_PARAM_API_TYPE to apiType))
@@ -206,7 +249,11 @@ class Mpv(options: Map<String, String>) {
                             if (kotlin.math.abs(seconds - position) >= 0.25 || seconds == 0.0) position = seconds
                         }
                         "duration" -> duration = d ?: 0.0
-                        "demuxer-cache-time" -> cachedUntil = d ?: 0.0
+                        // Arrives for every packet read. A drop (a seek or a new file) shows at once.
+                        "demuxer-cache-time" -> {
+                            val seconds = d ?: 0.0
+                            if (seconds < cachedUntil || seconds - cachedUntil >= 0.5) cachedUntil = seconds
+                        }
                         "pause" -> paused = f ?: false
                         "paused-for-cache" -> cacheWait = f ?: false
                         "seeking" -> seekingNow = f ?: false
@@ -216,6 +263,20 @@ class Mpv(options: Map<String, String>) {
                         "volume" -> volume = d ?: 100.0
                         "mute" -> muted = f ?: false
                         "track-list/count" -> tracksChanged++
+                        // Between files the size is unavailable. Keeping the old one avoids redrawing then, which would
+                        // replace the last frame, shown while reconnecting, with black.
+                        "dwidth" -> if (d != null) {
+                            videoW = d.toInt()
+                            requestRender()
+                        }
+                        "dheight" -> if (d != null) {
+                            videoH = d.toInt()
+                            requestRender()
+                        }
+                        "current-tracks/sub/id" -> {
+                            subtitles = d != null
+                            if (loaded) requestRender()
+                        }
                     }
                     buffering = !loaded || cacheWait || seekingNow
                 }
@@ -223,15 +284,12 @@ class Mpv(options: Map<String, String>) {
         }
     }
 
-    /** Sets the size, in pixels, that frames render at, which is the video area. */
+    /** Sets the size of the video area in pixels. Frames are at most this large and have its shape; see [renderSize]. */
     fun resize(width: Int, height: Int) {
-        if (width == targetW && height == targetH) return
-        targetW = width
-        targetH = height
-        synchronized(renderSignal) {
-            dirty = true
-            signalRender()
-        }
+        if (width == canvasW && height == canvasH) return
+        canvasW = width
+        canvasH = height
+        requestRender()
     }
 
     // Keeps up to three bitmaps, because Compose may still be drawing the previous one while the next is written.
@@ -260,8 +318,7 @@ class Mpv(options: Map<String, String>) {
             if (closed) return
             val r = render ?: return
             val flags = lib.mpv_render_context_update(r)
-            val w = targetW
-            val h = targetH
+            val (w, h) = renderSize(canvasW, canvasH, videoW, videoH, subtitles)
             if (w <= 0 || h <= 0) continue
             // mpv only announces new frames, so after a resize, redraw the last frame at the new size.
             val newFrame = (flags and RENDER_UPDATE_FRAME) != 0L
@@ -272,18 +329,19 @@ class Mpv(options: Map<String, String>) {
             } else {
                 Bitmap().apply { allocPixels(ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.OPAQUE), roundUp(w * 4, 64)) }
             }
-            val pixels = bitmap.peekPixels() ?: continue
+            // The pixels belong to the bitmap. Closing the Pixmap frees only its native wrapper, which would otherwise
+            // pile up once per frame until the garbage collector runs.
+            val address = bitmap.peekPixels()?.use { it.addr } ?: continue
             sizeMem.setInt(0, w)
             sizeMem.setInt(4, h)
             strideMem.setLong(0, bitmap.rowBytes.toLong())
-            params.setPointer(56L, Pointer(pixels.addr))
+            params.setPointer(56L, Pointer(address))
             if (closed) return
             lib.mpv_render_context_render(r, params)
             // mpv reads these during the native call, so keep the backing allocations reachable until it returns.
             Reference.reachabilityFence(sizeMem)
             Reference.reachabilityFence(formatMem)
             Reference.reachabilityFence(strideMem)
-            Reference.reachabilityFence(pixels)
             bitmap.notifyPixelsChanged()
             if (current != null) bitmaps.addLast(current)
             while (bitmaps.size > 2) bitmaps.removeFirst().close()
@@ -336,7 +394,7 @@ class Mpv(options: Map<String, String>) {
     fun get(name: String): String? = handle.read {
         if (closed) return null
         val p = lib.mpv_get_property_string(ctx, name) ?: return null
-        val value = p.getString(0)
+        val value = p.getString(0, "UTF-8")
         lib.mpv_free(p)
         value
     }
@@ -347,13 +405,22 @@ class Mpv(options: Map<String, String>) {
 
     /** Reads the track list. It blocks on the core, so call it off the UI thread. */
     fun tracks(): List<Track> {
-        val count = get("track-list/count")?.toIntOrNull() ?: 0
-        return (0 until count).map { i ->
-            val p = "track-list/$i/"
-            // An added file reports index 0, its place in that file.
-            val fileIndex = if (get("${p}external") == "yes") null else get("${p}ff-index")?.toIntOrNull()
-            Track(get("${p}id").orEmpty(), get("${p}type").orEmpty(), get("${p}lang"), get("${p}title"), get("${p}selected") == "yes",
-                get("${p}demux-channel-count")?.toIntOrNull(), fileIndex)
+        // mpv returns the whole list as JSON. Reading it field by field would wait on the core once per field.
+        val json = get("track-list") ?: return emptyList()
+        return Json.parseToJsonElement(json).jsonArray.map { element ->
+            val track = element.jsonObject
+            fun text(name: String) = track[name]?.jsonPrimitive?.content
+            fun flag(name: String) = track[name]?.jsonPrimitive?.boolean ?: false
+            Track(
+                id = text("id").orEmpty(),
+                type = text("type").orEmpty(),
+                language = text("lang"),
+                title = text("title"),
+                selected = flag("selected"),
+                channels = text("demux-channel-count")?.toIntOrNull(),
+                // An added file reports index 0, its place in that file.
+                fileIndex = if (flag("external")) null else text("ff-index")?.toIntOrNull(),
+            )
         }
     }
 

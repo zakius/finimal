@@ -57,7 +57,6 @@ compose.desktop {
         mainClass = "com.zakius.finimal.desktop.MainKt"
         jvmArgs += listOf(
             "-Dfinimal.version=$versionName",
-            "-XX:TieredStopAtLevel=1",
             "-XX:CICompilerCount=2",
             "-Dskiko.rendering.laf.global=false",
             "-Dskiko.linux.autodpi=false",
@@ -255,5 +254,15 @@ tasks.register<JavaExec>("interactionBench") {
     classpath = sourceSets.test.get().runtimeClasspath
     mainClass.set("com.zakius.finimal.desktop.InteractionBenchKt")
     providers.gradleProperty("bench").orNull?.let { systemProperty("bench", it) }
-    jvmArgs("-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=2", "-Xms256m", "-Xmx256m", "-Djava.awt.headless=true")
+    jvmArgs("-XX:CICompilerCount=2", "-Xms256m", "-Xmx256m", "-Djava.awt.headless=true")
+}
+
+tasks.register<JavaExec>("frameBench") {
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("com.zakius.finimal.desktop.FrameBenchKt")
+    providers.gradleProperty("rounds").orNull?.let { systemProperty("rounds", it) }
+    providers.gradleProperty("shots").orNull?.let { systemProperty("shots", it) }
+    jvmArgs("-XX:CICompilerCount=2", "-XX:ParallelGCThreads=2", "-XX:ConcGCThreads=1", "-Djava.awt.headless=true")
+    // A profiler, for example: -PbenchJvmArgs="-XX:StartFlightRecording=filename=/path/frames.jfr"
+    providers.gradleProperty("benchJvmArgs").orNull?.let { jvmArgs(it.split(" ")) }
 }

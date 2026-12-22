@@ -9,6 +9,7 @@ import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.AccessDeniedException
 import java.nio.file.NoSuchFileException
+import java.nio.file.StandardOpenOption
 import java.util.BitSet
 import kotlin.concurrent.thread
 import okhttp3.Call
@@ -24,14 +25,20 @@ class WrongFile(message: String) : IOException(message)
 /** A chunk could not be written because the disk is full or gone. */
 class StorageError(cause: IOException) : IOException(cause.message, cause)
 
+private const val TRASH_PREFIX = ".deleting-"
+
+/** How long fetched bytes may wait in memory before they go to the part, where readers find them. */
+private const val FLUSH_NANOS = 5_000_000L
+
 /**
  * Server files kept on disk in fixed-size chunks. Streaming and downloads share them, so bytes fetched by one are
  * read by the other. Each entry is a folder per file version (its key) holding a `length` file, the whole chunks
- * `0`, `1`, and so on, and `<n>.part` for the chunk being written. A chunk file appears only after all of it is on
- * disk and synced, so a crash leaves at worst a `.part`, which is fetched again.
+ * `0`, `1`, and so on, and `<n>.part` for a chunk being written or synced. A chunk file appears only after all of it
+ * is on disk and synced, so a crash leaves at worst two `.part` files, which are fetched again.
  *
- * One filler thread per entry fetches what its open [Demand]s ask for. Readers never fetch. They wait for the
- * filler and read the chunk it is writing as the bytes arrive.
+ * One filler thread per entry fetches what its open [Demand]s ask for. It hands each whole chunk to a thread that
+ * syncs and renames it, and fetches the next one meanwhile. Readers never fetch. They wait for the filler and read the
+ * chunk it is writing as the bytes arrive.
  */
 class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int = 4 * 1024 * 1024) {
     private val entries = HashMap<String, Entry>()
@@ -40,24 +47,43 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
     /** Called when a chunk can't be written; returns true when it freed space worth trying again for. */
     @Volatile var onStorageFull: () -> Boolean = { false }
 
+    init {
+        thread(name = "scratch-trash", isDaemon = true) {
+            for (name in dir.list().orEmpty()) {
+                if (name.startsWith(TRASH_PREFIX)) File(dir, name).deleteRecursively()
+            }
+        }
+    }
+
     @Synchronized
     fun entry(key: String): Entry {
         check(!closed) { "scratch closed" }
         return entries.getOrPut(key) { Entry(key, File(dir, key)) }
     }
 
-    fun keys(): List<String> = dir.list().orEmpty().filter { name -> File(dir, name).isDirectory }
+    fun keys(): List<String> = dir.list().orEmpty().filter { name ->
+        !name.startsWith(TRASH_PREFIX) && File(dir, name).isDirectory
+    }
 
     /** Removes [key]'s bytes and returns true, unless a reader, buffer or download has it open. */
     fun delete(key: String): Boolean {
         val e = synchronized(this) { entries[key] }
         if (e != null && !e.release()) return false
+        // Deleting gigabytes takes long and entry() needs the lock, so under it the folder only gets out of the way.
+        val trash = File(dir, "$TRASH_PREFIX$key-${System.nanoTime()}")
         synchronized(this) {
             // An entry() since the lookup above may have opened the key.
             if (entries[key] !== e) return false
             entries.remove(key)
-            File(dir, key).deleteRecursively()
+            val folder = File(dir, key)
+            try {
+                folder.moveOver(trash)
+            } catch (e: IOException) {
+                // The folder doesn't exist, or on Windows a file in it is still open.
+                folder.deleteRecursively()
+            }
         }
+        trash.deleteRecursively()
         return true
     }
 
@@ -97,8 +123,12 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
         }
             private set
         private val present = BitSet()
+        private var presentCount = 0
         private var writing = -1
         private var written = 0L
+        /** A whole chunk that [store] is syncing; its bytes are still in its part. */
+        private var syncing = -1
+        private var syncFailure: IOException? = null
         private var url: (() -> String)? = null
         private var expectedSize: Long? = null
         private val demands = ArrayList<Demand>()
@@ -113,6 +143,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
         private var targetDirty = true
         private var cachedTarget: Int? = null
         private var waiters = 0
+        private var waitingReaders = 0
 
         private fun invalidateTarget() {
             targetDirty = true
@@ -142,6 +173,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                     f.delete()
                 }
             }
+            presentCount = present.cardinality()
         }
 
         private fun chunks() = ((length + chunkSize - 1) / chunkSize).toInt()
@@ -156,19 +188,15 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
             expectedSize = if (size != null && size > 0) size else null
         }
 
-        @get:Synchronized val complete get() = length >= 0 && present.cardinality() == chunks()
+        @get:Synchronized val complete get() = length >= 0 && presentCount == chunks()
 
         /** Bytes of whole chunks on disk. */
         @Synchronized
         fun bytes(): Long {
-            if (length < 0) return 0
-            var sum = 0L
-            var i = present.nextSetBit(0)
-            while (i >= 0) {
-                sum += chunkLength(i)
-                i = present.nextSetBit(i + 1)
-            }
-            return sum
+            if (length < 0 || presentCount == 0) return 0
+            val last = chunks() - 1
+            val full = presentCount.toLong() * chunkSize
+            return if (present[last]) full - chunkSize + chunkLength(last) else full
         }
 
         fun touched(): Long = folder.lastModified()
@@ -177,14 +205,16 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
         @Synchronized
         fun contiguous(from: Long): Long {
             if (length < 0 || from >= length) return 0
-            var i = (from / chunkSize).toInt()
+            val i = nextMissing((from / chunkSize).toInt())
             var end = i.toLong() * chunkSize
-            while (i < chunks() && present[i]) {
-                end += chunkLength(i)
-                i++
-            }
-            if (i < chunks() && writing == i) end += written
+            if (writing == i) end += written
             return (minOf(end, length) - from).coerceAtLeast(0)
+        }
+
+        /** The first chunk from [first] on that still has to be fetched. */
+        private fun nextMissing(first: Int): Int {
+            val i = present.nextClearBit(first)
+            return if (i == syncing) present.nextClearBit(i + 1) else i
         }
 
         @Synchronized
@@ -200,6 +230,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
             error = null
             fatal = false
             lowSpace = false
+            syncFailure = null
             invalidateTarget()
             if (filler == null) filler = thread(name = "fill-$key", isDaemon = true) { fill() }
             wake()
@@ -288,6 +319,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                                 isCompleteChunk = true
                                 return@synchronized chunkFile(i) to chunkLength(i) - inChunk
                             }
+                            syncing == i -> return@synchronized partFile(i) to chunkLength(i) - inChunk
                             writing == i && written > inChunk -> return@synchronized partFile(i) to written - inChunk
                             fatal -> throw error!!
                             error != null && writing != i -> throw InterruptedIOException("no data: ${error!!.message}")
@@ -298,7 +330,12 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                             if (lastError != null) throw InterruptedIOException("no data: ${lastError.message}")
                             throw InterruptedIOException("no data")
                         }
-                        awaitSignal(wait)
+                        waitingReaders++
+                        try {
+                            awaitSignal(wait)
+                        } finally {
+                            waitingReaders--
+                        }
                     }
                     @Suppress("UNREACHABLE_CODE") error("unreachable")
                 }
@@ -403,7 +440,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                     val end = minOf(length, d.position + d.ahead)
                     ((end - 1) / chunkSize).toInt()
                 }
-                val i = present.nextClearBit(first)
+                val i = nextMissing(first)
                 if (i <= last) return i
             }
             return null
@@ -425,6 +462,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                     @Suppress("UNREACHABLE_CODE") error("unreachable")
                 }
                 try {
+                    throwSyncFailure()
                     if (fetch(start)) attempt = 0
                 } catch (e: StorageError) {
                     if (onStorageFull()) continue
@@ -479,6 +517,39 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
             }
         }
 
+        /** Passes a failure in [store] on to the filler, which frees space or gives up. */
+        private fun throwSyncFailure() = synchronized(this) {
+            val failure = syncFailure
+            syncFailure = null
+            if (failure != null) throw StorageError(failure)
+        }
+
+        /** Syncs the whole part of chunk [i] and makes it the chunk. Runs on its own thread, since a sync can take long. */
+        private fun store(i: Int) {
+            val part = partFile(i)
+            val failure = try {
+                FileChannel.open(part.toPath(), StandardOpenOption.WRITE).use { channel -> channel.force(true) }
+                null
+            } catch (e: IOException) {
+                e
+            }
+            synchronized(this) {
+                if (gone) return
+                try {
+                    if (failure != null) throw failure
+                    part.moveOver(chunkFile(i))
+                    present.set(i)
+                    presentCount++
+                } catch (e: IOException) {
+                    part.delete()
+                    syncFailure = e
+                }
+                syncing = -1
+                wake()
+            }
+            touch()
+        }
+
         private fun fetch(start: Int): Boolean {
             val from = start.toLong() * chunkSize
             val c = synchronized(this) {
@@ -524,6 +595,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                 val input = r.body.byteStream()
                 val buf = ByteArray(64 * 1024)
                 var pos = begin
+                var lastFlush = System.nanoTime() - FLUSH_NANOS
                 while (pos < length) {
                     val i = (pos / chunkSize).toInt()
                     val end = i.toLong() * chunkSize + chunkLength(i)
@@ -557,42 +629,41 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                         continue
                     }
                     out.use {
+                        var filled = 0
                         while (pos < end) {
-                            val n = input.read(buf, 0, minOf(buf.size.toLong(), end - pos).toInt())
+                            val n = input.read(buf, filled, minOf((buf.size - filled).toLong(), end - pos).toInt())
                             if (n < 0) throw IOException("ended at $pos of $length bytes")
+                            pos += n
+                            filled += n
+                            val now = System.nanoTime()
+                            if (pos < end && filled < buf.size && now - lastFlush < FLUSH_NANOS) continue
+                            lastFlush = now
                             try {
-                                out.write(buf, 0, n)
+                                out.write(buf, 0, filled)
                             } catch (e: IOException) {
                                 throw StorageError(e)
                             }
-                            pos += n
                             synchronized(this) {
-                                written += n
-                                notifyWaiters()
+                                written += filled
+                                // Only readers care about part of a chunk; download() would wake for nothing.
+                                if (waitingReaders > 0) notifyWaiters()
                                 if (target() != i) return stored
                             }
-                        }
-                        try {
-                            out.fd.sync()
-                        } catch (e: IOException) {
-                            throw StorageError(e)
+                            filled = 0
                         }
                     }
                     synchronized(this) {
+                        // One sync at a time, so a slow disk holds the fetch back instead of piling up parts.
+                        while (syncing >= 0 && !gone) awaitSignal()
                         if (gone) return stored
-                        try {
-                            partFile(i).moveOver(chunkFile(i))
-                        } catch (e: IOException) {
-                            throw StorageError(e)
-                        }
-                        present.set(i)
+                        throwSyncFailure()
+                        syncing = i
                         writing = -1
                         written = 0
                         stored = true
                         invalidateTarget()
-                        notifyWaiters()
+                        thread(name = "store-$key-$i", isDaemon = true) { store(i) }
                     }
-                    touch()
                 }
             }
             return stored

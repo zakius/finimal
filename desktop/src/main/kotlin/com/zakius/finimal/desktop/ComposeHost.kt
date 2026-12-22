@@ -1,22 +1,11 @@
 package com.zakius.finimal.desktop
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -29,14 +18,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposePanel
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalPlatformPrefetchScheduler
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
-import coil3.compose.AsyncImage
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
@@ -45,12 +32,11 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.serviceLoaderEnabled
 import com.zakius.finimal.App
-import com.zakius.finimal.AppIcons
-import com.zakius.finimal.GlyphIcon
 import com.zakius.finimal.Root
 import com.zakius.finimal.Screen
 import com.zakius.finimal.Theme
 import com.zakius.finimal.Toasts
+import com.zakius.finimal.WarmUpScreen
 import finimal.core.catching
 import java.awt.CardLayout
 import java.io.File
@@ -83,30 +69,37 @@ internal object ComposeHost {
 
     /**
      * Pre-warms Coil, Skiko native library, and FontMgr on a background thread after the fast first frame paints, then
-     * renders one off-screen frame of the widgets the first screens use. That frame loads and links the Compose, Material3
-     * and Coil classes and looks up the fonts, which otherwise took about 250 ms of the first click on the UI thread.
+     * draws the first screens off-screen. The first such frame loads and links the Compose, Material3 and Coil classes and
+     * looks up the fonts, which otherwise took about 250 ms of the first click on the UI thread. The rest repeat it until
+     * the JIT has compiled the code: interpreted, the first library took another 200 ms to open and dropped frames when
+     * it scrolled.
+     *
+     * Must finish before [prepare]. Once the window has a Compose scene, the UI thread tells every scene about state
+     * changes, and one that lives on this thread throws.
      */
     fun warmInBackground(density: Float) {
         registerImageLoader()
         catching { SkikoLibrary.load() }
         catching { FontMgr.default }
-        catching {
-            synchronized(warmFrame) {
-                if (mounting) return@catching
-                val scene = ImageComposeScene(640, 400, Density(density)) { WarmFrame() }
-                try {
-                    scene.render().close()
-                } finally {
-                    scene.close()
-                }
-            }
+        catching { repeat(WARM_FRAMES) { drawWarmFrame(density) } }
+    }
+
+    private const val WARM_FRAMES = 9
+
+    private fun drawWarmFrame(density: Float) = synchronized(warmFrame) {
+        if (mounting) return@synchronized
+        val scene = ImageComposeScene(640, 400, Density(density)) { Theme { WarmUpScreen() } }
+        try {
+            scene.render().close()
+        } finally {
+            scene.close()
         }
     }
 
     /**
-     * Held while the warm-up frame exists. Compose UI keeps global caches without locks (NodeKind's class map), so a scene
+     * Held while a warm-up frame exists. Compose UI keeps global caches without locks (NodeKind's class map), so a scene
      * built on the EDT at the same time corrupts them: a click during the warm-up threw in composition and froze the UI.
-     * Once [mount] has started, the warm-up frame is skipped.
+     * Once [mount] has started, warm-up frames are skipped, so a click waits for one at most.
      */
     private val warmFrame = Any()
 
@@ -135,7 +128,7 @@ internal object ComposeHost {
         prepared = panel
     }
 
-    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, androidx.compose.ui.InternalComposeUiApi::class)
     fun mount(frame: JFrame, control: WindowControl, initialStack: List<Screen>?): () -> Unit {
         // A click during the warm-up frame waits for it (see [warmFrame]); the click would spend that time loading the same classes.
         mounting = true
@@ -146,7 +139,7 @@ internal object ComposeHost {
         val panel = ready ?: ComposePanel()
         panel.setContent {
             Theme {
-                CompositionLocalProvider(LocalWindow provides control) {
+                CompositionLocalProvider(LocalWindow provides control, LocalPlatformPrefetchScheduler provides ListPrefetch) {
                     Box(Modifier.fillMaxSize()) {
                         Root(
                             openDownloads = false,
@@ -232,34 +225,6 @@ internal object ComposeHost {
     } catch (e: Throwable) {
         println("player failed: $e")
         1
-    }
-}
-
-/** What a library screen draws, with placeholder content: no server, account or navigation state. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun WarmFrame() {
-    Theme {
-        Column {
-            TopAppBar(
-                title = { Text("Movies") },
-                navigationIcon = { IconButton({}) { GlyphIcon(AppIcons.ARROW_BACK, "Back") } },
-                actions = { IconButton({}) { GlyphIcon(AppIcons.SEARCH, "Search") } },
-            )
-            Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(true, {}, { Text("Name") })
-                FilterChip(false, {}, { Text("Unplayed") })
-            }
-            LazyVerticalGrid(GridCells.Adaptive(140.dp), Modifier.fillMaxSize().padding(8.dp)) {
-                items(8) { i ->
-                    Column {
-                        AsyncImage(null, null, Modifier.fillMaxWidth().aspectRatio(2f / 3).background(Color.DarkGray))
-                        Text("Title $i (1999)", maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text("1999 · 2m", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-        }
     }
 }
 

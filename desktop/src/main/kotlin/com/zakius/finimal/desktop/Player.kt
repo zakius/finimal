@@ -55,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -74,6 +75,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.zakius.finimal.App
 import com.zakius.finimal.AppCache
@@ -121,6 +123,7 @@ private var sessionVolume = 100.0
 
 private fun icon(name: String, path: String) = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
     .addPath(addPathNodes(path), fill = SolidColor(Color.Black)).build()
+private val PlayerColors = darkColorScheme()
 private val PauseIcon = icon("Pause", "M6,19h4V5H6v14zm8,-14v14h4V5h-4z")
 private val NextIcon = icon("SkipNext", "M6,18l8.5,-6L6,6v12zM16,6v12h2V6h-2z")
 private val FullscreenIcon = icon("Fullscreen", "M7,14H5v5h5v-2H7v-3zm-2,-4h2V7h3V5H5v5zm12,7h-3v2h5v-5h-2v3zM14,5v2h3v3h2V5h-5z")
@@ -672,7 +675,7 @@ private fun VideoSurface(
         onDispose { if (window?.keys === handler) window.keys = null }
     }
     val cursor = if (controls) PointerIcon.Default else BlankCursor
-    MaterialTheme(colorScheme = darkColorScheme()) {
+    MaterialTheme(colorScheme = PlayerColors) {
         Box(
             Modifier.fillMaxSize()
                 .background(Color.Black)
@@ -731,7 +734,9 @@ private fun VideoSurface(
                 }
         ) {
             Canvas(Modifier.fillMaxSize().onSizeChanged { size -> mpv.resize(size.width, size.height) }) {
-                mpv.frame?.let { drawImage(it) }
+                // A frame can be smaller than the canvas (see renderSize). Low is bilinear, which is all enlarging needs:
+                // Medium only adds mipmaps, for shrinking.
+                mpv.frame?.let { drawImage(it, dstSize = IntSize(size.width.toInt(), size.height.toInt()), filterQuality = FilterQuality.Low) }
             }
 
             val overlayText = overlay

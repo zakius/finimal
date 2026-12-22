@@ -90,7 +90,7 @@ if [ "$is_train" -eq 1 ]; then
   if [ "$best" -ge 25 ]; then
     out="$target_dir/finimal-@VERSION@-jdk${fullver}.aot"
     tmp_out="$out.$$"
-    "$java" $native_access $gc_opt -XX:TieredStopAtLevel=1 -XX:CICompilerCount=2 \
+    "$java" $native_access $gc_opt -XX:CICompilerCount=2 \
       -XX:AOTCacheOutput="$tmp_out" -Xlog:aot=off -Xlog:cds=off \
       -Dcompose.application.resources.dir="$app/resources" \
       -Dskiko.rendering.laf.global=false -Dskiko.linux.autodpi=false \
@@ -111,7 +111,7 @@ if [ "$is_train" -eq 1 ]; then
   else
     out="$target_dir/finimal-@VERSION@-jdk${fullver}.jsa"
     tmp_out="$out.$$"
-    "$java" $native_access $gc_opt -XX:TieredStopAtLevel=1 -XX:CICompilerCount=2 \
+    "$java" $native_access $gc_opt -XX:CICompilerCount=2 \
       -XX:ArchiveClassesAtExit="$tmp_out" -Xlog:cds=off -Xlog:cds+dynamic=off \
       -Dcompose.application.resources.dir="$app/resources" \
       -Dskiko.rendering.laf.global=false -Dskiko.linux.autodpi=false \
@@ -134,7 +134,7 @@ fi
 
 # Never poison the GUI AOT/CDS cache with a headless --check-player run.
 if [ "$is_check" -eq 1 ]; then
-  exec "$java" $native_access $gc_opt -XX:TieredStopAtLevel=1 -XX:CICompilerCount=2 \
+  exec "$java" $native_access $gc_opt -XX:CICompilerCount=2 \
     -Dcompose.application.resources.dir="$app/resources" \
     -Dskiko.rendering.laf.global=false -Dskiko.linux.autodpi=false \
     -Dskiko.library.path="$app" -Djna.boot.library.path="$app" -Djna.nounpack=true \
@@ -148,7 +148,7 @@ if [ "$best" -ge 25 ]; then
   sys_aot="$app/finimal-@VERSION@-jdk${fullver}.aot"
   user_aot="$cache/finimal-@VERSION@-jdk${fullver}.aot"
   if [ -f "$sys_aot" ]; then
-    exec "$java" $native_access $gc_opt -XX:TieredStopAtLevel=1 -XX:CICompilerCount=2 \
+    exec "$java" $native_access $gc_opt -XX:CICompilerCount=2 \
       -XX:AOTCache="$sys_aot" -XX:AOTMode=auto -Xlog:aot=off -Xlog:cds=off \
       -Dcompose.application.resources.dir="$app/resources" \
       -Dskiko.rendering.laf.global=false -Dskiko.linux.autodpi=false \
@@ -156,7 +156,7 @@ if [ "$best" -ge 25 ]; then
       -Dfinimal.version=@VERSION@ \
       -cp "$cp" com.zakius.finimal.desktop.MainKt "$@"
   elif [ -f "$user_aot" ]; then
-    exec "$java" $native_access $gc_opt -XX:TieredStopAtLevel=1 -XX:CICompilerCount=2 \
+    exec "$java" $native_access $gc_opt -XX:CICompilerCount=2 \
       -XX:AOTCache="$user_aot" -XX:AOTMode=auto -Xlog:aot=off -Xlog:cds=off \
       -Dcompose.application.resources.dir="$app/resources" \
       -Dskiko.rendering.laf.global=false -Dskiko.linux.autodpi=false \
@@ -166,7 +166,7 @@ if [ "$best" -ge 25 ]; then
   else
     [ -d "$cache" ] || mkdir -p "$cache"
     tmp_aot="$user_aot.$$"
-    "$java" $native_access $gc_opt -XX:TieredStopAtLevel=1 -XX:CICompilerCount=2 \
+    "$java" $native_access $gc_opt -XX:CICompilerCount=2 \
       -XX:AOTCacheOutput="$tmp_aot" -Xlog:aot=off -Xlog:cds=off \
       -Dcompose.application.resources.dir="$app/resources" \
       -Dskiko.rendering.laf.global=false -Dskiko.linux.autodpi=false \
@@ -189,7 +189,7 @@ if [ "$best" -ge 25 ]; then
 else
   sys_jsa="$app/finimal-@VERSION@-jdk${fullver}.jsa"
   if [ -f "$sys_jsa" ]; then
-    exec "$java" $native_access $gc_opt -XX:TieredStopAtLevel=1 -XX:CICompilerCount=2 \
+    exec "$java" $native_access $gc_opt -XX:CICompilerCount=2 \
       -XX:SharedArchiveFile="$sys_jsa" -Xlog:cds=off -Xlog:cds+dynamic=off \
       -Dcompose.application.resources.dir="$app/resources" \
       -Dskiko.rendering.laf.global=false -Dskiko.linux.autodpi=false \
@@ -198,7 +198,7 @@ else
       -cp "$cp" com.zakius.finimal.desktop.MainKt "$@"
   else
     [ -d "$cache" ] || mkdir -p "$cache"
-    exec "$java" $native_access $gc_opt -XX:TieredStopAtLevel=1 -XX:CICompilerCount=2 \
+    exec "$java" $native_access $gc_opt -XX:CICompilerCount=2 \
       -XX:SharedArchiveFile="$cache/finimal-@VERSION@-jdk${fullver}.jsa" -XX:+AutoCreateSharedArchive -Xlog:cds=off -Xlog:cds+dynamic=off \
       -Dcompose.application.resources.dir="$app/resources" \
       -Dskiko.rendering.laf.global=false -Dskiko.linux.autodpi=false \

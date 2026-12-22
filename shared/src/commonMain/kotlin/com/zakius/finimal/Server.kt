@@ -315,8 +315,34 @@ class Server {
     /** Null when the item has no such image, so no request is made. The tag changes with the image, which keeps caches fresh. */
     fun imageUrl(item: BaseItemDto, type: ImageType = ImageType.PRIMARY, width: Int = 400): String? {
         val tag = item.imageTags?.get(type) ?: return null
-        return api.imageApi.getItemImageUrl(item.id, type, maxWidth = width, tag = tag, format = ImageFormat.WEBP, quality = 80)
+        val base = api.baseUrl
+        var template = imageUrls
+        if (template == null || template.base != base || template.type != type || template.width != width) {
+            template = ImageUrls(base, type, width, sdkImageUrl(ID_SLOT, type, width, TAG_SLOT))
+            imageUrls = template
+        }
+        return template.url(item.id, tag) ?: sdkImageUrl(item.id, type, width, tag)
     }
+
+    private fun sdkImageUrl(id: UUID, type: ImageType, width: Int, tag: String) =
+        api.imageApi.getItemImageUrl(id, type, maxWidth = width, tag = tag, format = ImageFormat.WEBP, quality = 80)
+
+    /**
+     * Image URLs that differ only in the item and the tag, filled into one the SDK made. The SDK parses the whole URL
+     * each time, which was a third of the cost of composing a poster.
+     */
+    private class ImageUrls(val base: String?, val type: ImageType, val width: Int, sample: String) {
+        private val beforeId = sample.substringBefore(ID_SLOT.toString())
+        private val beforeTag = sample.substringAfter(ID_SLOT.toString()).substringBefore(TAG_SLOT)
+        private val afterTag = sample.substringAfterLast(TAG_SLOT)
+
+        /** Null for a tag that would need escaping. Jellyfin's are hexadecimal. */
+        fun url(id: UUID, tag: String): String? {
+            for (c in tag) if (c !in 'a'..'z' && c !in 'A'..'Z' && c !in '0'..'9') return null
+            return beforeId + id + beforeTag + tag + afterTag
+        }
+    }
+    @Volatile private var imageUrls: ImageUrls? = null
 
     fun streamUrl(id: String, mediaSourceId: String) =
         "${prefs.baseUrl}/Videos/$id/stream?static=true&mediaSourceId=$mediaSourceId&ApiKey=${prefs.token}"
@@ -648,6 +674,8 @@ class Server {
 
     private companion object {
         const val CLOCK_NOISE_MS = 2_000L
+        val ID_SLOT = UUID(0x1111111111111111, 0x1111111111111111)
+        const val TAG_SLOT = "TAGSLOT"
     }
 }
 
@@ -668,6 +696,17 @@ fun BaseItemDto.localState(): Pair<PlayState?, Boolean> {
     val local = if (App.pendingLoadedEmpty()) null else App.pending.get(id.toString())
     val state = local ?: userData.toPlayState()
     return Pair(state, local != null)
+}
+
+/** What a list row draws of an item's play state. An item without one counts as unplayed at the start. */
+data class DisplayState(val positionTicks: Long, val played: Boolean, val unsynced: Boolean)
+
+/** [localState] without the last-played date, whose time zone conversion is too slow to run for every row of a list. */
+fun BaseItemDto.localDisplayState(): DisplayState {
+    App.localChanges // Reading this makes a composable caller redraw on the next local change.
+    val local = if (App.pendingLoadedEmpty()) null else App.pending.get(id.toString())
+    if (local != null) return DisplayState(local.positionTicks, local.played, unsynced = true)
+    return DisplayState(userData?.playbackPositionTicks ?: 0, userData?.played == true, unsynced = false)
 }
 
 fun subtitleExt(stream: MediaStream) = when (val c = stream.codec?.lowercase()) {

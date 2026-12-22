@@ -1,7 +1,17 @@
 package com.zakius.finimal.desktop
 
+import com.zakius.finimal.App
 import com.zakius.finimal.AppCache
+import com.zakius.finimal.DisplayState
+import com.zakius.finimal.KeyValueStore
+import com.zakius.finimal.ListSnapshots
+import com.zakius.finimal.Platform
+import com.zakius.finimal.Server
 import com.zakius.finimal.Sort
+import com.zakius.finimal.keepUnchanged
+import com.zakius.finimal.localDisplayState
+import finimal.core.PlayState
+import java.nio.file.Files
 import java.time.LocalDateTime
 import java.util.UUID
 import kotlin.test.AfterTest
@@ -9,8 +19,15 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
+import org.jellyfin.sdk.JellyfinOptions
+import org.jellyfin.sdk.api.client.extensions.imageApi
+import org.jellyfin.sdk.model.DeviceInfo
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
+import org.jellyfin.sdk.model.api.ImageFormat
+import org.jellyfin.sdk.model.api.ImageType
+import org.jellyfin.sdk.model.api.UserItemDataDto
 
 class CacheTest {
     @AfterTest fun cleanup() {
@@ -87,5 +104,103 @@ class CacheTest {
         val byDate = compareByDescending<BaseItemDto> { it.premiereDate?.toString() ?: it.productionYear?.toString().orEmpty() }
         assertEquals(items.sortedWith(byName), sorted(Sort.NAME))
         assertEquals(items.sortedWith(byDate.then(byName)), sorted(Sort.RELEASED))
+    }
+
+    private fun useTempPlatform() {
+        val dir = Files.createTempDirectory("cache-test").toFile()
+        val values = mutableMapOf<String, Any?>("baseUrl" to "base", "userId" to "user")
+        App.platform = object : Platform by DesktopPlatform {
+            override val appFiles = dir
+            override val appCache = dir
+            // DesktopPlatform's would save a device id in the real settings.
+            override fun configure(options: JellyfinOptions.Builder) { options.deviceInfo = DeviceInfo("test", "test") }
+            override val store = object : KeyValueStore {
+                override fun get(key: String) = values[key]
+                override fun keys() = values.keys.toSet()
+                override fun edit(block: MutableMap<String, Any?>.() -> Unit) = values.block()
+            }
+        }
+    }
+
+    private fun userData(id: UUID, played: Boolean, positionTicks: Long = 0) = UserItemDataDto(
+        playbackPositionTicks = positionTicks,
+        playCount = 0,
+        isFavorite = false,
+        played = played,
+        lastPlayedDate = LocalDateTime.of(2024, 1, 1, 0, 0),
+        key = "",
+        itemId = id,
+    )
+
+    @Test fun snapshotKeepsEveryFieldAndSurvivesADamagedFile() {
+        useTempPlatform()
+        val key = listOf("base", "user", "lib", Sort.NAME, false, "")
+        val items = List(500) { i ->
+            val item = movie("Zażółć 日本 🎬 \"$i\"", released = LocalDateTime.of(2020, 1, 1, 12, 30))
+            item.copy(
+                userData = userData(item.id, played = i % 2 == 0, positionTicks = i.toLong()),
+                imageTags = mapOf(ImageType.PRIMARY to "tag-$i"),
+                overview = "Long text. ".repeat(50),
+            )
+        }
+        ListSnapshots.write(key, items)
+        assertEquals(items, ListSnapshots.read(key))
+        ListSnapshots.write(key, items.take(1))
+        assertEquals(items.take(1), ListSnapshots.read(key))
+
+        val files = App.platform.appCache.resolve("lists").listFiles()!!
+        assertEquals(1, files.size, "no temp file is left behind")
+        files.single().writeText("[{")
+        assertNull(ListSnapshots.read(key))
+    }
+
+    @Test fun unsyncedStateOverridesTheServerInRowsAndTheUnplayedFilter() {
+        useTempPlatform()
+        val watched = movie("A").let { it.copy(userData = userData(it.id, played = true)) }
+        val resumed = movie("B").let { it.copy(userData = userData(it.id, played = false, positionTicks = 5)) }
+        val fresh = movie("C")
+        AppCache.putList(listOf("base", "user", "lib", Sort.NAME, false, ""), listOf(watched, resumed, fresh), true, 0)
+        fun unplayed(query: String = "") = AppCache.deriveLibraryList("base", "user", "lib", Sort.NAME, true, query)
+
+        assertEquals(listOf(resumed, fresh), unplayed())
+        assertEquals(DisplayState(5, played = false, unsynced = false), resumed.localDisplayState())
+        assertEquals(DisplayState(0, played = false, unsynced = false), fresh.localDisplayState())
+
+        App.pending.put(watched.id.toString(), PlayState(7, played = false, lastPlayedMs = 1))
+        App.pending.put(fresh.id.toString(), PlayState(0, played = true, lastPlayedMs = 1))
+        assertEquals(listOf(watched, resumed), unplayed())
+        assertEquals(listOf(watched), unplayed("a"))
+        assertEquals(DisplayState(7, played = false, unsynced = true), watched.localDisplayState())
+        assertEquals(DisplayState(0, played = true, unsynced = true), fresh.localDisplayState())
+    }
+
+    @Test fun aRefreshKeepsTheObjectsOfUnchangedItems() {
+        val a = movie("A")
+        val b = movie("B")
+        val shown = listOf(a, b)
+
+        assertSame(shown, keepUnchanged(shown, listOf(a.copy(), b.copy())))
+
+        val renamed = b.copy(name = "B2")
+        val added = movie("C")
+        val merged = keepUnchanged(shown, listOf(added, a.copy(), renamed))
+        assertEquals(listOf(added, a, renamed), merged)
+        assertSame(a, merged[1])
+
+        assertEquals(listOf(b, a), keepUnchanged(shown, listOf(b.copy(), a.copy())))
+        assertEquals(listOf(a), keepUnchanged(shown, listOf(a.copy())))
+    }
+
+    @Test fun imageUrlsAreTheOnesTheSdkMakes() {
+        useTempPlatform()
+        App.prefs.baseUrl = "https://example.test/jellyfin"
+        val server = Server()
+        for (tag in listOf("0123456789abcdef0123456789abcdef", "needs escaping/&é")) {
+            for ((type, width) in listOf(ImageType.PRIMARY to 400, ImageType.PRIMARY to 320, ImageType.BACKDROP to 400)) {
+                val item = movie("A").copy(imageTags = mapOf(type to tag))
+                val fromSdk = server.api.imageApi.getItemImageUrl(item.id, type, maxWidth = width, tag = tag, format = ImageFormat.WEBP, quality = 80)
+                assertEquals(fromSdk, server.imageUrl(item, type, width))
+            }
+        }
     }
 }
