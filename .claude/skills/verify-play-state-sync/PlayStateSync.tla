@@ -37,7 +37,7 @@ VARIABLES
     server,   \* server[u]: the server's UserData for account u
     ed,       \* the one startOver or setPlayed between its now() and its record
     rep,      \* the one report (reportProgress / reportStop), with its Owner u once recorded
-    fl        \* the one flush (the flushing Mutex, Server.kt:673), with its Owner u
+    fl        \* the one flush (the flushing Mutex, Server.kt:674), with its Owner u
 
 vars == <<clock, cur, pending, latest, server, ed, rep, fl>>
 
@@ -173,16 +173,16 @@ IdleStop ==
     /\ UNCHANGED <<clock, cur, latest, server, ed, rep, fl>>
 
 -----------------------------------------------------------------------------
-\* runFlush under `flushing`: owner() and its pending file, read on App.disk (Server.kt:595-602).
-\* The hasPendingWork fast path and the recordVersion coalescing (Server.kt:571-591) only decide
+\* runFlush under `flushing`: owner() and its pending file, read on App.disk (Server.kt:596-603).
+\* The hasPendingWork fast path and the recordVersion coalescing (Server.kt:571-592) only decide
 \* whether a caller starts one; a flush may start whenever an entry is pending.
 FlushSnapshot ==
     /\ fl.pc = "idle"
-    /\ pending[cur] # None                                \* Server.kt:596, :602
+    /\ pending[cur] # None                                \* Server.kt:597, :603
     /\ fl' = [pc |-> "fetch", snap |-> pending[cur], view |-> None, u |-> cur]
     /\ UNCHANGED <<clock, cur, pending, latest, server, ed, rep>>
 
-\* One list request for server state, as the Owner; a failure ends the flush (Server.kt:606-611).
+\* One list request for server state, as the Owner; a failure ends the flush (Server.kt:607-612).
 FlushFetch ==
     /\ fl.pc = "fetch"
     /\ \/ fl' = [fl EXCEPT !.pc = "check", !.view = server[FlAcct]]
@@ -190,18 +190,18 @@ FlushFetch ==
     /\ UNCHANGED <<clock, cur, pending, latest, server, ed, rep>>
 
 \* A Semaphore(4) permit, then itemLock, then the still-pending check and shouldPush against the
-\* fetched view (Server.kt:622-627). Either way the item counts as confirmed unless the push fails
-\* (Server.kt:640-641).
+\* fetched view (Server.kt:623-628). Either way the item counts as confirmed unless the push fails
+\* (Server.kt:641-642).
 FlushCheck ==
     /\ fl.pc = "check"
-    /\ FlushLock => ~ReportHoldsLock                      \* Server.kt:625
-    /\ fl' = IF (~FlushRecheck \/ pending[FlAcct] = fl.snap) /\ ShouldPush(fl.snap, fl.view)   \* Server.kt:627
+    /\ FlushLock => ~ReportHoldsLock                      \* Server.kt:626
+    /\ fl' = IF (~FlushRecheck \/ pending[FlAcct] = fl.snap) /\ ShouldPush(fl.snap, fl.view)   \* Server.kt:628
              THEN [fl EXCEPT !.pc = "send"]
              ELSE [fl EXCEPT !.pc = "confirm"]
     /\ UNCHANGED <<clock, cur, pending, latest, server, ed, rep>>
 
-\* POST /UserItems/{id}/UserData as the Owner, with the local LastPlayedDate (Server.kt:628-637).
-\* A failure keeps the entry (Server.kt:651-657); 404 and 401 are not modeled.
+\* POST /UserItems/{id}/UserData as the Owner, with the local LastPlayedDate (Server.kt:629-638).
+\* A failure keeps the entry (Server.kt:652-658); 404 and 401 are not modeled.
 FlushSend ==
     /\ fl.pc = "send"
     /\ \/ /\ server' = [server EXCEPT ![FlAcct] = fl.snap]
@@ -210,7 +210,7 @@ FlushSend ==
           /\ UNCHANGED server
     /\ UNCHANGED <<clock, cur, pending, latest, ed, rep>>
 
-\* owner.pending.confirmAll(confirmed) once every item is done, outside itemLock (Server.kt:664-668).
+\* owner.pending.confirmAll(confirmed) once every item is done, outside itemLock (Server.kt:665-669).
 FlushConfirm ==
     /\ fl.pc = "confirm"
     /\ pending' = Confirm(pending, FlAcct, fl.snap)

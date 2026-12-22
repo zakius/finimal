@@ -565,14 +565,15 @@ class Server {
      * rather than timing out once per item. Returns the first failure, null when all went through.
      *
      * Fast-paths to null when nothing is pending or queued on [App.disk], and coalesces concurrent
-     * callers when no new local state was recorded since the running flush started.
+     * callers when no new local state was recorded or queued since the running flush started.
      */
     suspend fun flush(): Throwable? {
         if (!hasPendingWork()) return null
         val version = recordVersion.get()
         val joined = synchronized(flushSyncLock) {
             val running = activeFlush
-            if (running != null && running.first == version && running.second.isActive) {
+            // A record still queued on App.disk hasn't changed the version yet, but the running flush may have read without it.
+            if (running != null && running.first == version && inFlightRecords.get() == 0 && running.second.isActive) {
                 running.second
             } else {
                 val created = App.platform.scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
