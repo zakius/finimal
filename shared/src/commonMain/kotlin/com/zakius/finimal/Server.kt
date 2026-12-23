@@ -26,6 +26,7 @@ import kotlin.math.abs
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.exception.InvalidStatusException
@@ -89,8 +90,9 @@ class Server {
         App.platform.configure(this)
         apiClientFactory = OkHttpFactory(App.http.newBuilder().addNetworkInterceptor { chain ->
             val response = chain.proceed(chain.request())
-            val date = response.headers.getDate("Date")
-            if (date != null) setClock(date.time)
+            // Not headers.getDate: its SimpleDateFormat loads every locale's calendar rules, 1.7 MB, on the first answer.
+            val date = catching { DateTimeFormatter.RFC_1123_DATE_TIME.parse(response.header("Date")) }.getOrNull()
+            if (date != null) setClock(Instant.from(date).toEpochMilli())
             response
         }.build())
     }
