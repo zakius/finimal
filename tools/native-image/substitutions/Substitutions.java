@@ -2,11 +2,18 @@ import androidx.compose.material3.internal.Strings;
 import androidx.compose.material3.internal.Translations;
 import androidx.compose.material3.l10n.EnKt;
 import androidx.compose.material3.l10n.PlKt;
+import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.UUID;
 import java.util.prefs.Preferences;
 import javax.imageio.ImageReader;
 import javax.imageio.ImageWriter;
@@ -14,8 +21,15 @@ import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.ImageOutputStream;
 import javax.swing.JComponent;
 import javax.swing.text.View;
+import kotlinx.serialization.descriptors.SerialDescriptor;
+import kotlinx.serialization.encoding.Decoder;
+import kotlinx.serialization.json.Json;
+import kotlinx.serialization.json.internal.JsonNamesMapKt;
 
-/** Methods the native image leaves out, because each brings in a lot of code for something the app doesn't use. */
+/**
+ * Methods the native image leaves out, because each brings in a lot of code for something the app doesn't use, and at the
+ * end, faster ones for reading a library.
+ */
 final class Substitutions {}
 
 // Java's menu for switching between its own input methods keeps the choice in java.util.prefs, which needs the JDK's XML
@@ -93,5 +107,48 @@ final class Target_androidx_compose_material3_l10n_TranslationsKt {
             case "pl" -> PlKt.pl(Translations.INSTANCE);
             default -> null;
         };
+    }
+}
+
+// A saved library is read at start, with thousands of the values below. As the libraries read them, they made half of the
+// objects that takes: a regular expression for each id, optional parts tried for each date, and for each enum the
+// position in the file, which only an error message shows.
+
+@TargetClass(className = "org.jellyfin.sdk.model.serializer.UUIDSerializerKt")
+final class Target_org_jellyfin_sdk_model_serializer_UUIDSerializerKt {
+    @Substitute
+    public static UUID toUUID(String id) {
+        if (id.length() != 32) return UUID.fromString(id);
+        return new UUID(Long.parseUnsignedLong(id, 0, 16, 16), Long.parseUnsignedLong(id, 16, 32, 16));
+    }
+}
+
+@TargetClass(className = "org.jellyfin.sdk.model.serializer.DateTimeSerializer")
+final class Target_org_jellyfin_sdk_model_serializer_DateTimeSerializer {
+    @Substitute
+    public LocalDateTime deserialize(Decoder decoder) {
+        String date = decoder.decodeString();
+        try {
+            ZonedDateTime parsed = date.endsWith("Z")
+                ? LocalDateTime.parse(date.substring(0, date.length() - 1)).atZone(ZoneOffset.UTC)
+                : ZonedDateTime.parse(date);
+            return parsed.withZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
+        } catch (DateTimeParseException e) {
+            return LocalDateTime.MIN; // The server sends 0001-01-01T00:00:00 for some missing dates.
+        }
+    }
+}
+
+@TargetClass(className = "kotlinx.serialization.json.internal.StreamingJsonDecoder")
+final class Target_kotlinx_serialization_json_internal_StreamingJsonDecoder {
+    @Alias
+    private Json json;
+
+    @Alias
+    public native String decodeString();
+
+    @Substitute
+    public int decodeEnum(SerialDescriptor type) {
+        return JsonNamesMapKt.getJsonNameIndexOrThrow(type, json, decodeString(), "");
     }
 }
