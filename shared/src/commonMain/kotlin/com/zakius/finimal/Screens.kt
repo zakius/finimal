@@ -1095,7 +1095,7 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
                 }
                 val limit by rememberGridFill(gridState)
                 // Not while the grid fills: the next posters load themselves a frame later, and each would be fetched twice.
-                PrefetchImages(list, ahead = 18, width = 400) {
+                PrefetchImages(list, ahead = 18, width = App.platform.posterWidth) {
                     if (limit < Int.MAX_VALUE) null else gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
                 }
                 LazyVerticalGrid(

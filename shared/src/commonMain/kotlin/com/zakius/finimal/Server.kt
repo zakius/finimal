@@ -330,7 +330,7 @@ class Server {
     }
 
     /** Null when the item has no such image, so no request is made. The tag changes with the image, which keeps caches fresh. */
-    fun imageUrl(item: BaseItemDto, type: ImageType = ImageType.PRIMARY, width: Int = 400): String? {
+    fun imageUrl(item: BaseItemDto, type: ImageType = ImageType.PRIMARY, width: Int = App.platform.posterWidth): String? {
         val tag = item.imageTags?.get(type) ?: return null
         val base = api.baseUrl
         var template = imageUrls

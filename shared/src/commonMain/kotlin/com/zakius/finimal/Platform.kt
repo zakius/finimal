@@ -32,6 +32,8 @@ interface Platform {
     val scope: CoroutineScope
     /** The video height a transcode asks for when Settings doesn't cap it, chosen to fit the device's H.264 decoder. */
     val transcodeHeight: Int
+    /** The width in pixels posters are asked for. The grid draws them 110 to 180 dp wide. */
+    val posterWidth: Int get() = 400
     /** Null where there are no downloads yet. */
     val downloads: Downloads?
     fun configure(options: JellyfinOptions.Builder)
