@@ -384,7 +384,7 @@ private fun loadFresh(
                         val saved = withContext(Dispatchers.IO) { ListSnapshots.read(cacheKey) }
                         cached = saved?.items
                         if (cached != null) {
-                            AppCache.putList(cacheKey, cached, fromNetwork = false, digest = saved?.digest)
+                            AppCache.putList(cacheKey, cached, fromNetwork = false, digest = saved.digest)
                             existingEntry = AppCache.getList(cacheKey)
                         }
                     }
