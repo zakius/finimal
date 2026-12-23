@@ -18,7 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposePanel
+import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalPlatformPrefetchScheduler
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
@@ -88,7 +90,10 @@ internal object ComposeHost {
 
     private fun drawWarmFrame(density: Float) = synchronized(warmFrame) {
         if (mounting) return@synchronized
-        val scene = ImageComposeScene(640, 400, Density(density)) { Theme { WarmUpScreen() } }
+        val scene = ImageComposeScene(640, 400, Density(density)) {
+            warmFonts = LocalFontFamilyResolver.current
+            Theme { WarmUpScreen() }
+        }
         try {
             scene.render().close()
         } finally {
@@ -105,6 +110,12 @@ internal object ComposeHost {
 
     @Volatile
     private var mounting = false
+
+    /**
+     * The fonts the warm-up frame found. Every scene gets a resolver of its own, which would search the system's fonts
+     * again during the first click, and keep a second set of glyphs.
+     */
+    private var warmFonts: FontFamily.Resolver? = null
 
     /** EDT only: the empty panel [prepare] attached, until [mount] takes it. */
     private var prepared: ComposePanel? = null
@@ -139,7 +150,11 @@ internal object ComposeHost {
         val panel = ready ?: ComposePanel()
         panel.setContent {
             Theme {
-                CompositionLocalProvider(LocalWindow provides control, LocalPlatformPrefetchScheduler provides ListPrefetch) {
+                CompositionLocalProvider(
+                    LocalWindow provides control,
+                    LocalPlatformPrefetchScheduler provides ListPrefetch,
+                    LocalFontFamilyResolver provides (warmFonts ?: LocalFontFamilyResolver.current),
+                ) {
                     Box(Modifier.fillMaxSize()) {
                         Root(
                             openDownloads = false,
