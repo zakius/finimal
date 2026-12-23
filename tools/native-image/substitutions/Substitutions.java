@@ -1,10 +1,15 @@
+import androidx.compose.material3.internal.Strings;
+import androidx.compose.material3.internal.Translations;
+import androidx.compose.material3.l10n.EnKt;
+import androidx.compose.material3.l10n.PlKt;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
+import java.util.Map;
 import java.util.prefs.Preferences;
 import javax.swing.JComponent;
 import javax.swing.text.View;
 
-/** JDK methods the native image leaves out, because each brings in a lot of code for something the app doesn't use. */
+/** Methods the native image leaves out, because each brings in a lot of code for something the app doesn't use. */
 final class Substitutions {}
 
 // Java's menu for switching between its own input methods keeps the choice in java.util.prefs, which needs the JDK's XML
@@ -31,4 +36,18 @@ final class Target_javax_swing_plaf_basic_BasicHTML {
 
     @Substitute
     public static View createHTMLView(JComponent c, String html) { throw new UnsupportedOperationException(); }
+}
+
+// Material's own strings, mostly names of its components for screen readers. Each of its 90 languages is 58 KB of code. The
+// image has the locales English and Polish. Null means the language is missing, and Material then asks for "", English.
+@TargetClass(className = "androidx.compose.material3.l10n.TranslationsKt")
+final class Target_androidx_compose_material3_l10n_TranslationsKt {
+    @Substitute
+    public static Map<Strings, String> translationFor(String localeTag) {
+        return switch (localeTag) {
+            case "" -> EnKt.en(Translations.INSTANCE);
+            case "pl" -> PlKt.pl(Translations.INSTANCE);
+            default -> null;
+        };
+    }
 }
