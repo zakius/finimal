@@ -1,0 +1,50 @@
+package com.zakius.finimal
+
+import java.security.MessageDigest
+import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.api.client.HttpMethod
+import org.jellyfin.sdk.api.client.RawResponse
+import org.jellyfin.sdk.model.ClientInfo
+import org.jellyfin.sdk.model.DeviceInfo
+import org.jellyfin.sdk.model.api.BaseItemDto
+
+/** A list and the server's answer it was decoded from. [body] is null when that is the answer the app already had. */
+class ListAnswer(val items: List<BaseItemDto>, val digest: String?, val body: ByteArray?)
+
+internal fun digestOf(body: ByteArray): String = MessageDigest.getInstance("SHA-1").digest(body).toHexString()
+
+/** Thrown out of the SDK's call, which would otherwise decode the answer. */
+internal class SameAnswer : RuntimeException(null, null, false, false)
+
+/** [api], except that a request throws [SameAnswer] when its answer has the digest [known]. */
+internal class ComparingClient(private val api: ApiClient, private val known: String?) : ApiClient() {
+    var body: ByteArray? = null
+        private set
+    var digest: String? = null
+        private set
+
+    override suspend fun request(
+        method: HttpMethod,
+        pathTemplate: String,
+        pathParameters: Map<String, Any?>,
+        queryParameters: Map<String, Any?>,
+        requestBody: Any?,
+    ): RawResponse {
+        val response = api.request(method, pathTemplate, pathParameters, queryParameters, requestBody)
+        val answered = digestOf(response.body)
+        if (answered == known) throw SameAnswer()
+        digest = answered
+        body = response.body
+        return response
+    }
+
+    override val baseUrl get() = api.baseUrl
+    override val accessToken get() = api.accessToken
+    override val clientInfo get() = api.clientInfo
+    override val deviceInfo get() = api.deviceInfo
+    override val httpClientOptions get() = api.httpClientOptions
+    override val webSocket get() = api.webSocket
+
+    override fun update(baseUrl: String?, accessToken: String?, clientInfo: ClientInfo, deviceInfo: DeviceInfo) =
+        api.update(baseUrl, accessToken, clientInfo, deviceInfo)
+}

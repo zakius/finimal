@@ -5,7 +5,6 @@ import finimal.core.writeAtomically
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
-import kotlinx.serialization.json.encodeToStream
 import java.security.MessageDigest
 import java.io.File
 import androidx.compose.ui.semantics.contentDescription
@@ -39,6 +38,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.VisualTransformation
+import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.model.api.BaseItemDtoQueryResult
 import org.jellyfin.sdk.model.api.LocationType
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -149,7 +150,8 @@ data class LibraryEntry(val id: String, val name: String)
 /**
  * The same lists on disk, so a cold start shows the last list at once instead of "Loading…".
  * For display only: pending local play state is drawn over it, and a fresh fetch replaces it.
- * The JSON is streamed: a big library's is several MB, and a String of it would double that on the heap.
+ * Each file is the server's answer as it came, so saving it costs no encoding and [Server.answer] can tell that a
+ * new answer is the same. It is decoded as a stream: a big library's is several MB, and a String would double that.
  */
 @OptIn(ExperimentalSerializationApi::class)
 object ListSnapshots {
@@ -159,42 +161,38 @@ object ListSnapshots {
     private fun file(key: List<Any?>) = File(dir, "${hexHash(key)}.json")
     private fun fastLibrariesFile(key: List<Any?>) = File(dir, "${hexHash(key)}.tsv")
 
-    fun read(key: List<Any?>): List<BaseItemDto>? {
-        if (key.size == 2) readFastLibraryEntries(key)?.let { entries ->
-            return entries.map { e -> BaseItemDto(id = java.util.UUID.fromString(e.id), type = BaseItemKind.COLLECTION_FOLDER, name = e.name) }
-        }
-        val decoded = catching {
-            file(key).inputStream().buffered().use { json.decodeFromStream<List<BaseItemDto>>(it) }
+    fun read(key: List<Any?>): ListAnswer? {
+        if (key.size == 2) return readLibraries(key)?.let { ListAnswer(it, digest = null, body = null) }
+        return catching {
+            val body = file(key).readBytes()
+            if (body[0] == '['.code.toByte()) {
+                // Up to 0.10.26 the app saved the decoded items.
+                ListAnswer(json.decodeFromStream<List<BaseItemDto>>(body.inputStream()), digest = null, body = null)
+            } else {
+                ListAnswer(json.decodeFromStream<BaseItemDtoQueryResult>(body.inputStream()).items, digestOf(body), body = null)
+            }
         }.getOrNull()
-        if (decoded != null && key.size == 2) writeFastLibraries(key, decoded)
-        return decoded
+    }
+
+    fun readLibraries(key: List<Any?>): List<BaseItemDto>? = readFastLibraryEntries(key)?.map { e ->
+        BaseItemDto(id = java.util.UUID.fromString(e.id), type = BaseItemKind.COLLECTION_FOLDER, name = e.name)
     }
 
     // One writer at a time: a prefetch and a screen can save the same list, and both would stream into one temp file.
     @Synchronized
-    fun write(key: List<Any?>, list: List<BaseItemDto>) {
+    fun write(key: List<Any?>, answer: ListAnswer) {
+        val body = answer.body ?: return
+        if (key.size == 2) return writeFastLibraries(key, answer.items)
         catching {
             dir.mkdirs()
-            if (key.size == 2) writeFastLibraries(key, list)
-            file(key).writeAtomically(sync = false) { out ->
-                val buffered = out.buffered()
-                json.encodeToStream(list, buffered)
-                buffered.flush()
-            }
+            file(key).writeAtomically(sync = false) { out -> out.write(body) }
         }
     }
 
-    /** Writes only when the list actually changed, skipping multi-MB JSON serialization on identical refreshes. */
-    fun writeIfChanged(key: List<Any?>, list: List<BaseItemDto>, previous: List<BaseItemDto>?) {
-        if (key.size == 2) {
-            val same = previous != null && previous.size == list.size &&
-                previous.indices.all { i -> previous[i].id == list[i].id && previous[i].name == list[i].name }
-            if (same && fastLibrariesFile(key).exists()) return
-            writeFastLibraries(key, list)
-            return
-        }
-        if (previous != null && previous == list && file(key).exists()) return
-        write(key, list)
+    fun writeLibrariesIfChanged(key: List<Any?>, list: List<BaseItemDto>, previous: List<BaseItemDto>?) {
+        val same = previous != null && previous.size == list.size &&
+            previous.indices.all { i -> previous[i].id == list[i].id && previous[i].name == list[i].name }
+        if (!same || !fastLibrariesFile(key).exists()) writeFastLibraries(key, list)
     }
 
     fun readFastLibraryEntries(key: List<Any?>): List<LibraryEntry>? = catching {
@@ -356,7 +354,7 @@ private fun loadFresh(
     refresh: Int,
     persist: Boolean = true,
     fallback: (() -> List<BaseItemDto>?)? = null,
-    block: suspend () -> List<BaseItemDto>,
+    block: suspend Server.(ApiClient) -> List<BaseItemDto>,
 ): Load {
     val k = keys.toList()
     val cacheKey = listOf(App.prefs.baseUrl, App.prefs.userId) + k
@@ -383,9 +381,10 @@ private fun loadFresh(
                 if (last?.first != k) {
                     var cached = existingEntry?.items
                     if (cached == null && persist) {
-                        cached = withContext(Dispatchers.IO) { ListSnapshots.read(cacheKey) }
+                        val saved = withContext(Dispatchers.IO) { ListSnapshots.read(cacheKey) }
+                        cached = saved?.items
                         if (cached != null) {
-                            AppCache.putList(cacheKey, cached, fromNetwork = false)
+                            AppCache.putList(cacheKey, cached, fromNetwork = false, digest = saved?.digest)
                             existingEntry = AppCache.getList(cacheKey)
                         }
                     }
@@ -403,12 +402,15 @@ private fun loadFresh(
                 val changesBefore = App.localChangesCount
                 val pushed = App.server.flush()
                 val shownItems = existingEntry?.items
+                var answer: ListAnswer? = null
                 val result = if (pushed != null && unreachable(pushed)) {
                     Result.failure(pushed)
                 } else {
                     catching {
-                        val fetched = block()
-                        withContext(Dispatchers.Default) { keepUnchanged(shownItems, fetched) }
+                        val fetched = App.server.answer(existingEntry, block)
+                        answer = fetched
+                        if (fetched.items === shownItems) shownItems
+                        else withContext(Dispatchers.Default) { keepUnchanged(shownItems, fetched.items) }
                     }.onFailure { e ->
                         if (e is InvalidStatusException && e.status == 401) App.server.expire()
                     }
@@ -418,8 +420,9 @@ private fun loadFresh(
                 when {
                     result.isSuccess -> {
                         val list = result.getOrThrow()
-                        AppCache.putList(cacheKey, list, fromNetwork = true, localChanges = changesBefore)
-                        if (persist) launch(Dispatchers.IO) { ListSnapshots.writeIfChanged(cacheKey, list, shownItems) }
+                        val fetched = answer!!
+                        AppCache.putList(cacheKey, list, fromNetwork = true, localChanges = changesBefore, digest = fetched.digest)
+                        if (persist) launch(Dispatchers.IO) { ListSnapshots.write(cacheKey, fetched) }
                         last = Pair(k, result)
                     }
                     prev != null && prev.first == k && prev.second.isSuccess -> refreshError = result.exceptionOrNull()
@@ -818,7 +821,7 @@ fun LoginScreen(
 @Composable
 fun LibrariesScreen(modifier: Modifier, push: (Screen) -> Unit) {
     var refresh by remember { mutableIntStateOf(0) }
-    val libs = loadFresh(refresh = refresh) { App.server.libraries() }
+    val libs = loadFresh(refresh = refresh) { api -> libraries(api) }
     val libList = libs.result?.getOrNull()
     LaunchedEffect(libList) {
         val ids = libList?.map { it.id.toString() } ?: return@LaunchedEffect
@@ -969,7 +972,7 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
             } else {
                 null
             },
-        ) { App.server.items(libraryId, sort, unplayed, query) }
+        ) { api -> items(libraryId, sort, unplayed, query, api) }
     }
     val previewing = libraryId != null && search.isNotBlank() && search != query
     val preview by produceState<List<BaseItemDto>?>(null, libraryId, sort, unplayed, search, query) {
@@ -1256,8 +1259,8 @@ private fun Poster(
 @Composable
 fun SeriesScreen(modifier: Modifier, screen: Screen.Series, push: (Screen) -> Unit, pop: () -> Unit) {
     var refresh by remember { mutableIntStateOf(0) }
-    val seasons = loadFresh(screen.id, refresh = refresh) { App.server.seasons(screen.id) }
-    val episodes = loadFresh(screen.id, "episodes", refresh = refresh) { App.server.episodes(screen.id) }
+    val seasons = loadFresh(screen.id, refresh = refresh) { api -> seasons(screen.id, api) }
+    val episodes = loadFresh(screen.id, "episodes", refresh = refresh) { api -> episodes(screen.id, api = api) }
     val statusesState = rememberDownloadStatusesState()
     var keepNext by remember { mutableIntStateOf(App.prefs.keepNext(screen.id)) }
     var showKeepNextDialog by remember { mutableStateOf(false) }
@@ -1432,7 +1435,7 @@ fun SeriesScreen(modifier: Modifier, screen: Screen.Series, push: (Screen) -> Un
 @Composable
 fun SeasonScreen(modifier: Modifier, screen: Screen.Season, push: (Screen) -> Unit, pop: () -> Unit) {
     var refresh by remember { mutableIntStateOf(0) }
-    val episodes = loadFresh(screen.seasonId, refresh = refresh) { App.server.episodes(screen.seriesId, screen.seasonId) }
+    val episodes = loadFresh(screen.seasonId, refresh = refresh) { api -> episodes(screen.seriesId, screen.seasonId, api = api) }
     val statusesState = rememberDownloadStatusesState()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()

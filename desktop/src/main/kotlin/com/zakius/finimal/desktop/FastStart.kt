@@ -537,7 +537,7 @@ internal class LibrariesFastPanel(
                 seedLibrariesLastGood(placeholders, fromNetwork = false)
                 AppCache.prefetchLibrariesFromDisk(currentEntries.map { it.id })
             } else {
-                val disk = ListSnapshots.read(key)
+                val disk = ListSnapshots.readLibraries(key)
                 if (disk != null && !disposed) {
                     seedLibrariesLastGood(disk, fromNetwork = false)
                     val mapped = disk.map { LibraryEntry(it.id.toString(), it.name.orEmpty()) }
@@ -582,7 +582,7 @@ internal class LibrariesFastPanel(
             result.onSuccess { list ->
                 val prev = AppCache.getList(key)?.items
                 seedLibrariesLastGood(list, fromNetwork = true)
-                launch(Dispatchers.IO) { ListSnapshots.writeIfChanged(key, list, prev) }
+                launch(Dispatchers.IO) { ListSnapshots.writeLibrariesIfChanged(key, list, prev) }
                 val mapped = list.map { LibraryEntry(it.id.toString(), it.name.orEmpty()) }
                 SwingUtilities.invokeLater {
                     if (!disposed) {
