@@ -8,6 +8,10 @@ done
 # glibc gives each thread its own heap, up to 8 per core. Posters are decoded and freed on dozens of threads, and what
 # they free stays resident in each heap.
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-4}"
+# libX11 parses the system's table of compose keys, 600 KB of text, before the window takes any input, unless it finds its
+# own cache of the result in a private folder.
+export XCOMPOSECACHE="${XCOMPOSECACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/finimal/compose}"
+[ -d "$XCOMPOSECACHE" ] || mkdir -p -m 700 "$XCOMPOSECACHE"
 # New objects' share of the heap before a collection. By default it grows with the computer's memory, past what a whole
 # session allocates, so nothing was ever freed. A start allocates just under this.
 exec "$app/finimal" -Xmn32m -Djava.home="$app" -Dcompose.application.resources.dir="$app/resources" \
