@@ -4,8 +4,14 @@ import androidx.compose.material3.l10n.EnKt;
 import androidx.compose.material3.l10n.PlKt;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
+import java.util.Collections;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.prefs.Preferences;
+import javax.imageio.ImageReader;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageInputStream;
+import javax.imageio.stream.ImageOutputStream;
 import javax.swing.JComponent;
 import javax.swing.text.View;
 
@@ -54,6 +60,26 @@ final class Target_sun_datatransfer_DataFlavorUtil_RMI {
 
     @Substitute
     public static Object getMarshalledObject(Object obj) { throw new UnsupportedOperationException(); }
+}
+
+// AWT reads and writes the pictures on the clipboard with it, in five formats. The app copies and pastes only text.
+@TargetClass(className = "javax.imageio.ImageIO")
+@Substitute
+final class Target_javax_imageio_ImageIO {
+    @Substitute
+    public static String[] getWriterMIMETypes() { return new String[0]; }
+
+    @Substitute
+    public static Iterator<ImageReader> getImageReadersByMIMEType(String type) { return Collections.emptyIterator(); }
+
+    @Substitute
+    public static Iterator<ImageWriter> getImageWritersByMIMEType(String type) { return Collections.emptyIterator(); }
+
+    @Substitute
+    public static ImageInputStream createImageInputStream(Object input) { return null; }
+
+    @Substitute
+    public static ImageOutputStream createImageOutputStream(Object output) { return null; }
 }
 
 // Material's own strings, mostly names of its components for screen readers. Each of its 90 languages is 58 KB of code. The
