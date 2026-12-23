@@ -38,6 +38,24 @@ final class Target_javax_swing_plaf_basic_BasicHTML {
     public static View createHTMLView(JComponent c, String html) { throw new UnsupportedOperationException(); }
 }
 
+// AWT looks up Java's remote method calls when anything is copied, by names the image doesn't have, and copying failed on
+// that. Nothing here uses them.
+@TargetClass(className = "sun.datatransfer.DataFlavorUtil", innerClass = "RMI")
+@Substitute
+final class Target_sun_datatransfer_DataFlavorUtil_RMI {
+    @Substitute
+    static Class<?> remoteClass() { return null; }
+
+    @Substitute
+    public static boolean isRemote(Class<?> c) { return false; }
+
+    @Substitute
+    public static Object newMarshalledObject(Object obj) { throw new UnsupportedOperationException(); }
+
+    @Substitute
+    public static Object getMarshalledObject(Object obj) { throw new UnsupportedOperationException(); }
+}
+
 // Material's own strings, mostly names of its components for screen readers. Each of its 90 languages is 58 KB of code. The
 // image has the locales English and Polish. Null means the language is missing, and Material then asks for "", English.
 @TargetClass(className = "androidx.compose.material3.l10n.TranslationsKt")
