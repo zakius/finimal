@@ -20939,19 +20939,10 @@
       "glob": "META-INF/services/org.slf4j.spi.SLF4JServiceProvider"
     },
     {
-      "glob": "com/sun/jna/linux-x86-64/libjnidispatch.so"
-    },
-    {
       "glob": "finimal.png"
     },
     {
       "glob": "finimal_icons.ttf"
-    },
-    {
-      "glob": "libskiko-linux-x64.so"
-    },
-    {
-      "glob": "libskiko-linux-x64.so.sha256"
     },
     {
       "glob": "org/slf4j/impl/StaticLoggerBinder.class"
