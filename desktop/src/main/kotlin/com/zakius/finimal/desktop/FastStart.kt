@@ -635,12 +635,12 @@ internal class LoginFastPanel(
     private val urlField: JTextField
     private val portField: JTextField
     private val portBox: OutlinedFieldBox
-    private val portErrorLabel: JLabel
+    private val portErrorLabel: WrappedText
     private val userField: JTextField
     private val passField: JPasswordField
     private val showPassBtn: FlatTextButton
-    private val errorTitle: JLabel
-    private val errorRaw: JLabel
+    private val errorTitle: WrappedText
+    private val errorRaw: WrappedText
     private val submitBtn: PillButton
 
     private var portEdited = false
@@ -675,9 +675,8 @@ internal class LoginFastPanel(
         col.add(Box.createVerticalStrut(12))
 
         if (App.sessionExpired) {
-            val expiredNote = JLabel("<html><body style='width:480px'>The server ended this session. Log in again; unsynced progress is kept.</body></html>").apply {
-                font = FastFonts.sans14
-                foreground = colors.onSurface
+            val expiredNote = WrappedText(FastFonts.sans14, colors.onSurface).apply {
+                text = "The server ended this session. Log in again; unsynced progress is kept."
                 alignmentX = Component.LEFT_ALIGNMENT
             }
             col.add(expiredNote)
@@ -716,9 +715,8 @@ internal class LoginFastPanel(
         col.add(serverRow)
         col.add(Box.createVerticalStrut(8))
 
-        portErrorLabel = JLabel("<html><body style='width:480px'>The port is a number from 1 to 65535, or empty for the default of https or http.</body></html>").apply {
-            font = FastFonts.sans12
-            foreground = colors.error
+        portErrorLabel = WrappedText(FastFonts.sans12, colors.error).apply {
+            text = "The port is a number from 1 to 65535, or empty for the default of https or http."
             alignmentX = Component.LEFT_ALIGNMENT
             isVisible = false
         }
@@ -757,15 +755,11 @@ internal class LoginFastPanel(
         col.add(passBox)
         col.add(Box.createVerticalStrut(12))
 
-        errorTitle = JLabel().apply {
-            font = FastFonts.sans14
-            foreground = colors.error
+        errorTitle = WrappedText(FastFonts.sans14, colors.error).apply {
             alignmentX = Component.LEFT_ALIGNMENT
             isVisible = false
         }
-        errorRaw = JLabel().apply {
-            font = FastFonts.sans12
-            foreground = colors.error
+        errorRaw = WrappedText(FastFonts.sans12, colors.error).apply {
             alignmentX = Component.LEFT_ALIGNMENT
             isVisible = false
         }
@@ -862,9 +856,6 @@ internal class LoginFastPanel(
         passField.isEnabled = !busy
     }
 
-    private fun escapeHtml(s: String): String =
-        s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
     private fun submit() {
         val url = urlField.text
         val port = portField.text
@@ -891,9 +882,9 @@ internal class LoginFastPanel(
                                 errorRaw.isVisible = false
                             } else {
                                 val where = if (unreachable(e)) " at ${serverCandidates(url, port).joinToString(" or ")}" else ""
-                                errorTitle.text = "<html><body style='width:480px'>${escapeHtml(loadError(e) + where)}</body></html>"
+                                errorTitle.text = loadError(e) + where
                                 errorTitle.isVisible = true
-                                errorRaw.text = "<html><body style='width:480px'>${escapeHtml(e.message ?: e.javaClass.simpleName)}</body></html>"
+                                errorRaw.text = e.message ?: e.javaClass.simpleName
                                 errorRaw.isVisible = true
                             }
                             revalidate()
@@ -1125,6 +1116,55 @@ private class OutlinedFieldBox(
         g2.stroke = BasicStroke(strokeWidth)
         val pad = strokeWidth / 2f + 1f
         g2.draw(RoundRectangle2D.Float(pad, pad, width - pad * 2f, height - pad * 2f, 8f, 8f))
+    }
+}
+
+/** Text that wraps at words. A JLabel wraps only HTML, and Java's HTML engine would add 2 MB to the native image. */
+private class WrappedText(textFont: Font, color: Color) : JComponent() {
+    var text = ""
+        set(value) {
+            field = value
+            revalidate()
+            repaint()
+        }
+
+    init {
+        font = textFont
+        foreground = color
+    }
+
+    private fun lines(): List<String> {
+        val metrics = getFontMetrics(font)
+        val lines = ArrayList<String>()
+        var line = ""
+        for (word in text.split(' ', '\n')) {
+            val longer = if (line.isEmpty()) word else "$line $word"
+            if (line.isEmpty() || metrics.stringWidth(longer) <= TEXT_WIDTH) {
+                line = longer
+            } else {
+                lines += line
+                line = word
+            }
+        }
+        lines += line
+        return lines
+    }
+
+    override fun getPreferredSize() = Dimension(TEXT_WIDTH, lines().size * getFontMetrics(font).height)
+    override fun getMaximumSize(): Dimension = preferredSize
+
+    override fun paintComponent(g: Graphics) {
+        val g2 = g.create() as Graphics2D
+        g2.enableAntialiasing()
+        g2.font = font
+        g2.color = foreground
+        val metrics = g2.fontMetrics
+        lines().forEachIndexed { i, line -> g2.drawString(line, 0, i * metrics.height + metrics.ascent) }
+        g2.dispose()
+    }
+
+    private companion object {
+        const val TEXT_WIDTH = 512
     }
 }
 
