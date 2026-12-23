@@ -25,6 +25,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import finimal.core.catching
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -151,19 +152,27 @@ class AndroidApp : Application(), Platform, SingletonImageLoader.Factory, Config
     override fun clearBuffer() = Media.clearBuffer()
     override val isMetered: Boolean
         get() = catching { getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true }.getOrDefault(false)
+    /** The images being prefetched. Two prefetches at once ask for the same posters, and Coil would decode them twice. */
+    private val prefetching = ConcurrentHashMap.newKeySet<String>()
+
     override fun prefetchImages(urls: List<String>, diskOnly: Boolean) {
         val loader = SingletonImageLoader.get(this)
         val networkPolicy = if (diskOnly) CachePolicy.DISABLED else CachePolicy.ENABLED
         // Not enqueue(), which starts every request on the UI thread.
         for (url in urls) {
+            if (!prefetching.add(url)) continue
             scope.launch(Dispatchers.Default) {
-                loader.execute(
-                    ImageRequest.Builder(this@AndroidApp)
-                        .data(url)
-                        .size(Size.ORIGINAL)
-                        .networkCachePolicy(networkPolicy)
-                        .build()
-                )
+                try {
+                    loader.execute(
+                        ImageRequest.Builder(this@AndroidApp)
+                            .data(url)
+                            .size(Size.ORIGINAL)
+                            .networkCachePolicy(networkPolicy)
+                            .build()
+                    )
+                } finally {
+                    prefetching.remove(url)
+                }
             }
         }
     }

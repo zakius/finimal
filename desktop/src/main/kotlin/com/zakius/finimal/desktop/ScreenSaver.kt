@@ -1,31 +1,8 @@
 package com.zakius.finimal.desktop
 
 import finimal.core.catching
+import java.io.IOException
 import java.util.concurrent.Executors
-import org.freedesktop.dbus.DBusPath
-import org.freedesktop.dbus.annotations.DBusInterfaceName
-import org.freedesktop.dbus.connections.impl.DBusConnection
-import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder
-import org.freedesktop.dbus.interfaces.DBusInterface
-import org.freedesktop.dbus.types.UInt32
-import org.freedesktop.dbus.types.Variant
-
-@Suppress("FunctionName")
-@DBusInterfaceName("org.freedesktop.portal.Inhibit")
-private interface PortalInhibit : DBusInterface {
-    fun Inhibit(window: String, flags: UInt32, options: Map<String, Variant<*>>): DBusPath
-}
-
-@Suppress("FunctionName")
-@DBusInterfaceName("org.freedesktop.portal.Request")
-private interface PortalRequest : DBusInterface { fun Close() }
-
-@Suppress("FunctionName")
-@DBusInterfaceName("org.freedesktop.ScreenSaver")
-private interface FreedesktopScreenSaver : DBusInterface {
-    fun Inhibit(application: String, reason: String): UInt32
-    fun UnInhibit(cookie: UInt32)
-}
 
 @Suppress("FunctionName")
 private interface Kernel32 : com.sun.jna.Library {
@@ -40,7 +17,6 @@ private interface Kernel32 : com.sun.jna.Library {
  */
 object ScreenSaver {
     private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "screensaver").apply { isDaemon = true } }
-    private var bus: DBusConnection? = null
     private var release: (() -> Unit)? = null
 
     fun inhibit(on: Boolean) = worker.execute {
@@ -68,23 +44,44 @@ object ScreenSaver {
             check(kernel.SetThreadExecutionState(flags) != 0) { "SetThreadExecutionState failed" }
             return { kernel.SetThreadExecutionState(ES_CONTINUOUS) } // ES_CONTINUOUS alone clears the other flags.
         }
-        val conn = bus ?: DBusConnectionBuilder.forSessionBus().build()
-        bus = conn
-        return catching {
-            val portal = conn.getRemoteObject("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", PortalInhibit::class.java)
-            // The inhibition lasts until its request object is closed.
-            val request = portal.Inhibit("", UInt32(INHIBIT_IDLE), mapOf("reason" to Variant("Playing a video")))
-            val handle = conn.getRemoteObject("org.freedesktop.portal.Desktop", request.path, PortalRequest::class.java)
-            ({ handle.Close() })
-        }.getOrElse {
-            val saver = conn.getRemoteObject("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", FreedesktopScreenSaver::class.java)
-            val cookie = saver.Inhibit("finimal", "Playing a video")
-            ({ saver.UnInhibit(cookie) })
+        // The desktop drops an inhibition when the connection that asked for it closes. So each hold has its own, and closing
+        // it also drops one that the portal granted only after its reply timed out.
+        val bus = DBus.session()
+        try {
+            val undo = try {
+                holdThroughPortal(bus)
+            } catch (e: IOException) {
+                holdThroughScreenSaver(bus)
+            }
+            return { bus.use { undo() } }
+        } catch (e: Throwable) {
+            bus.close()
+            throw e
         }
+    }
+
+    private fun holdThroughPortal(bus: DBus): () -> Unit {
+        val portal = "org.freedesktop.portal.Desktop"
+        val request = bus.call(portal, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Inhibit", "Inhibit", "sua{sv}") {
+            string("") // no parent window
+            uint(INHIBIT_IDLE)
+            options("reason", "Playing a video")
+        }.path()
+        // The inhibition lasts until its request object is closed.
+        return { bus.call(portal, request, "org.freedesktop.portal.Request", "Close") }
+    }
+
+    private fun holdThroughScreenSaver(bus: DBus): () -> Unit {
+        val name = "org.freedesktop.ScreenSaver"
+        val cookie = bus.call(name, "/org/freedesktop/ScreenSaver", name, "Inhibit", "ss") {
+            string("finimal")
+            string("Playing a video")
+        }.uint()
+        return { bus.call(name, "/org/freedesktop/ScreenSaver", name, "UnInhibit", "u") { uint(cookie) } }
     }
 }
 
 private const val ES_CONTINUOUS = 0x80000000.toInt()
 private const val ES_DISPLAY_REQUIRED = 0x2
 private const val ES_SYSTEM_REQUIRED = 0x1
-private const val INHIBIT_IDLE = 8L
+private const val INHIBIT_IDLE = 8

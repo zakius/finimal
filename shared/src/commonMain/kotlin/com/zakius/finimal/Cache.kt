@@ -27,6 +27,8 @@ object AppCache {
         val fromNetwork: Boolean,
         val fetchedAtMs: Long,
         val localChangesAtFetch: Int,
+        /** Of the server's answer that [items] came from, for [Server.answer]. */
+        val digest: String?,
     )
 
     class ItemEntry(
@@ -79,19 +81,20 @@ object AppCache {
         fromNetwork: Boolean,
         localChanges: Int = App.localChangesCount,
         fetchedAtMs: Long = System.currentTimeMillis(),
+        digest: String? = null,
     ) {
         // Grouped before taking the lock, which the UI thread waits for.
         val bySeason = if (key.size == 4 && key[3] == "episodes") list.groupBy { it.seasonId } else emptyMap()
         synchronized(lock) {
             val existing = lists[key]
             if (!fromNetwork && existing != null && existing.fromNetwork) return
-            lists[key] = ListEntry(list, fromNetwork, fetchedAtMs, localChanges)
+            lists[key] = ListEntry(list, fromNetwork, fetchedAtMs, localChanges, digest)
             for ((seasonId, eps) in bySeason) {
                 if (seasonId == null) continue
                 val seasonKey = listOf(key[0], key[1], seasonId.toString())
                 val prevSeason = lists[seasonKey]
                 if (!fromNetwork && prevSeason != null && prevSeason.fromNetwork) continue
-                lists[seasonKey] = ListEntry(eps, fromNetwork, fetchedAtMs, localChanges)
+                lists[seasonKey] = ListEntry(eps, fromNetwork, fetchedAtMs, localChanges, digest = null)
             }
         }
     }
@@ -298,8 +301,8 @@ object AppCache {
                 val cacheKey = listOf(base, user, id, sort, unplayed, "")
                 val existing = getList(cacheKey)
                 val list = existing?.items ?: ListSnapshots.read(cacheKey)?.also { disk ->
-                    if (generation.get() == gen) putList(cacheKey, disk, fromNetwork = false)
-                }
+                    if (generation.get() == gen) putList(cacheKey, disk.items, fromNetwork = false, digest = disk.digest)
+                }?.items
                 if (list == null) continue
                 if (index == 0) {
                     // The likeliest library to open: its posters don't wait for the other lists to be read.
@@ -322,6 +325,8 @@ object AppCache {
         val (base, user) = accountPrefix()
         val key = listOf("libs-net", base, user, libraryIds.take(2))
         launchSpeculative(key) {
+            // An answer that arrives before the saved list is read can't be recognised as the same, and is decoded too.
+            inFlightPrefetches[listOf("libs-disk", base, user, libraryIds)]?.join()
             for ((index, id) in libraryIds.take(2).withIndex()) {
                 if (generation.get() != gen) return@launchSpeculative
                 val sort = App.prefs.librarySort(id)
@@ -330,10 +335,13 @@ object AppCache {
                 val existing = getList(cacheKey)
                 if (existing != null && isListFresh(existing, maxAgeMs = 30_000L)) continue
                 val changes = App.localChangesCount
-                val list = catching { App.server.items(id, sort, unplayed, "") }.getOrNull() ?: return@launchSpeculative
+                val answer = catching {
+                    App.server.answer(existing) { api -> items(id, sort, unplayed, "", api) }
+                }.getOrNull() ?: return@launchSpeculative
                 if (generation.get() != gen) return@launchSpeculative
-                putList(cacheKey, list, fromNetwork = true, localChanges = changes)
-                ListSnapshots.writeIfChanged(cacheKey, list, existing?.items)
+                val list = answer.items
+                putList(cacheKey, list, fromNetwork = true, localChanges = changes, digest = answer.digest)
+                ListSnapshots.write(cacheKey, answer)
                 if (index == 0) {
                     val urls = list.take(18).mapNotNull { App.server.imageUrl(it) }
                     if (urls.isNotEmpty()) App.platform.prefetchImages(urls, diskOnly = false)
@@ -351,10 +359,14 @@ object AppCache {
         val episodesKey = listOf(base, user, seriesId, "episodes")
         launchSpeculative(listOf("series", base, user, seriesId)) {
             if (getList(seasonsKey) == null) {
-                ListSnapshots.read(seasonsKey)?.let { if (generation.get() == gen) putList(seasonsKey, it, fromNetwork = false) }
+                ListSnapshots.read(seasonsKey)?.let {
+                    if (generation.get() == gen) putList(seasonsKey, it.items, fromNetwork = false, digest = it.digest)
+                }
             }
             if (getList(episodesKey) == null) {
-                ListSnapshots.read(episodesKey)?.let { if (generation.get() == gen) putList(episodesKey, it, fromNetwork = false) }
+                ListSnapshots.read(episodesKey)?.let {
+                    if (generation.get() == gen) putList(episodesKey, it.items, fromNetwork = false, digest = it.digest)
+                }
             }
             if (App.platform.isMetered) return@launchSpeculative
             val seasonsCached = getList(seasonsKey)
@@ -363,18 +375,22 @@ object AppCache {
             val fetchEpisodes = episodesCached == null || !isListFresh(episodesCached, maxAgeMs = 30_000L)
             if (!fetchSeasons && !fetchEpisodes) return@launchSpeculative
             val changes = App.localChangesCount
-            val sJob = if (fetchSeasons) async { catching { App.server.seasons(seriesId) }.getOrNull() } else null
-            val eJob = if (fetchEpisodes) async { catching { App.server.episodes(seriesId) }.getOrNull() } else null
+            val sJob = if (fetchSeasons) async {
+                catching { App.server.answer(seasonsCached) { api -> seasons(seriesId, api) } }.getOrNull()
+            } else null
+            val eJob = if (fetchEpisodes) async {
+                catching { App.server.answer(episodesCached) { api -> episodes(seriesId, api = api) } }.getOrNull()
+            } else null
             val s = sJob?.await()
             val e = eJob?.await()
             if (generation.get() != gen) return@launchSpeculative
             if (s != null) {
-                putList(seasonsKey, s, fromNetwork = true, localChanges = changes)
-                ListSnapshots.writeIfChanged(seasonsKey, s, seasonsCached?.items)
+                putList(seasonsKey, s.items, fromNetwork = true, localChanges = changes, digest = s.digest)
+                ListSnapshots.write(seasonsKey, s)
             }
             if (e != null) {
-                putList(episodesKey, e, fromNetwork = true, localChanges = changes)
-                ListSnapshots.writeIfChanged(episodesKey, e, episodesCached?.items)
+                putList(episodesKey, e.items, fromNetwork = true, localChanges = changes, digest = e.digest)
+                ListSnapshots.write(episodesKey, e)
             }
         }
     }

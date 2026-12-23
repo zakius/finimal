@@ -1,9 +1,11 @@
 package com.zakius.finimal.desktop
 
+import com.sun.net.httpserver.HttpServer
 import com.zakius.finimal.App
 import com.zakius.finimal.AppCache
 import com.zakius.finimal.DisplayState
 import com.zakius.finimal.KeyValueStore
+import com.zakius.finimal.ListAnswer
 import com.zakius.finimal.ListSnapshots
 import com.zakius.finimal.Platform
 import com.zakius.finimal.Server
@@ -11,6 +13,7 @@ import com.zakius.finimal.Sort
 import com.zakius.finimal.keepUnchanged
 import com.zakius.finimal.localDisplayState
 import finimal.core.PlayState
+import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.time.LocalDateTime
 import java.util.UUID
@@ -20,10 +23,13 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlinx.coroutines.runBlocking
 import org.jellyfin.sdk.JellyfinOptions
 import org.jellyfin.sdk.api.client.extensions.imageApi
+import org.jellyfin.sdk.api.client.util.ApiSerializer
 import org.jellyfin.sdk.model.DeviceInfo
 import org.jellyfin.sdk.model.api.BaseItemDto
+import org.jellyfin.sdk.model.api.BaseItemDtoQueryResult
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ImageFormat
 import org.jellyfin.sdk.model.api.ImageType
@@ -143,15 +149,58 @@ class CacheTest {
                 overview = "Long text. ".repeat(50),
             )
         }
-        ListSnapshots.write(key, items)
-        assertEquals(items, ListSnapshots.read(key))
-        ListSnapshots.write(key, items.take(1))
-        assertEquals(items.take(1), ListSnapshots.read(key))
+        fun answer(items: List<BaseItemDto>): ListAnswer {
+            val result = BaseItemDtoQueryResult(items = items, totalRecordCount = items.size, startIndex = 0)
+            return ListAnswer(items, digest = null, ApiSerializer.encodeRequestBody(result)!!.toByteArray())
+        }
+        ListSnapshots.write(key, answer(items))
+        assertEquals(items, ListSnapshots.read(key)?.items)
+        ListSnapshots.write(key, answer(items.take(1)))
+        assertEquals(items.take(1), ListSnapshots.read(key)?.items)
 
         val files = App.platform.appCache.resolve("lists").listFiles()!!
         assertEquals(1, files.size, "no temp file is left behind")
         files.single().writeText("[{")
         assertNull(ListSnapshots.read(key))
+        files.single().writeText(ApiSerializer.json.encodeToString(items))
+        assertEquals(items, ListSnapshots.read(key)?.items, "a list saved by 0.10.26")
+    }
+
+    @Test fun anUnchangedAnswerKeepsTheHeldListAndIsNotDecoded() = runBlocking {
+        useTempPlatform()
+        val id = UUID.randomUUID()
+        fun body(name: String) = """{"Items":[{"Id":"$id","Name":"$name","Type":"Movie","MediaType":"Video","VideoType":"FromANewerServer"}],"TotalRecordCount":1,"StartIndex":0}"""
+        val bodies = ArrayDeque(listOf(body("A"), body("A"), body("B")))
+        val web = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        web.createContext("/") { exchange ->
+            val bytes = bodies.removeFirst().toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { out -> out.write(bytes) }
+        }
+        web.start()
+        App.prefs.login("http://127.0.0.1:${web.address.port}", "token", UUID.randomUUID().toString(), "Viewer")
+        val server = Server()
+        val key = AppCache.listKey("lib", Sort.NAME, false, "")
+        suspend fun load(held: AppCache.ListEntry?) = server.answer(held) { api -> items(null, Sort.NAME, false, "", api) }
+
+        val first = load(held = null)
+        ListSnapshots.write(key, first)
+        val saved = ListSnapshots.read(key)!!
+        assertEquals(first.items, saved.items)
+        assertEquals(first.digest, saved.digest, "the saved list is recognised after a restart")
+        AppCache.putList(key, saved.items, fromNetwork = false, digest = saved.digest)
+        val held = AppCache.getList(key)!!
+
+        val same = load(held)
+        assertSame(held.items, same.items)
+        assertEquals(held.digest, same.digest)
+        val file = App.platform.appCache.resolve("lists").listFiles()!!.single()
+        file.delete()
+        ListSnapshots.write(key, same)
+        assertEquals(held.items, ListSnapshots.read(key)?.items, "a removed file is saved again")
+
+        assertEquals("B", load(held).items.single().name)
+        web.stop(0)
     }
 
     @Test fun unsyncedStateOverridesTheServerInRowsAndTheUnplayedFilter() {

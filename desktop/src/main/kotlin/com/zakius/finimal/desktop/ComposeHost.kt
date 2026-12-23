@@ -18,7 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposePanel
+import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalPlatformPrefetchScheduler
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
@@ -70,9 +72,9 @@ internal object ComposeHost {
     /**
      * Pre-warms Coil, Skiko native library, and FontMgr on a background thread after the fast first frame paints, then
      * draws the first screens off-screen. The first such frame loads and links the Compose, Material3 and Coil classes and
-     * looks up the fonts, which otherwise took about 250 ms of the first click on the UI thread. The rest repeat it until
-     * the JIT has compiled the code: interpreted, the first library took another 200 ms to open and dropped frames when
-     * it scrolled.
+     * looks up the fonts, which otherwise took about 250 ms of the first click on the UI thread. On a JVM the rest repeat
+     * it until the JIT has compiled the code: interpreted, the first library took another 200 ms to open and dropped
+     * frames when it scrolled. A native image is compiled already, so there one frame does.
      *
      * Must finish before [prepare]. Once the window has a Compose scene, the UI thread tells every scene about state
      * changes, and one that lives on this thread throws.
@@ -81,14 +83,17 @@ internal object ComposeHost {
         registerImageLoader()
         catching { SkikoLibrary.load() }
         catching { FontMgr.default }
-        catching { repeat(WARM_FRAMES) { drawWarmFrame(density) } }
+        catching { repeat(warmFrames) { drawWarmFrame(density) } }
     }
 
-    private const val WARM_FRAMES = 9
+    private val warmFrames = if (System.getProperty("org.graalvm.nativeimage.imagecode") == null) 9 else 1
 
     private fun drawWarmFrame(density: Float) = synchronized(warmFrame) {
         if (mounting) return@synchronized
-        val scene = ImageComposeScene(640, 400, Density(density)) { Theme { WarmUpScreen() } }
+        val scene = ImageComposeScene(640, 400, Density(density)) {
+            warmFonts = LocalFontFamilyResolver.current
+            Theme { WarmUpScreen() }
+        }
         try {
             scene.render().close()
         } finally {
@@ -105,6 +110,12 @@ internal object ComposeHost {
 
     @Volatile
     private var mounting = false
+
+    /**
+     * The fonts the warm-up frame found. Every scene gets a resolver of its own, which would search the system's fonts
+     * again during the first click, and keep a second set of glyphs.
+     */
+    private var warmFonts: FontFamily.Resolver? = null
 
     /** EDT only: the empty panel [prepare] attached, until [mount] takes it. */
     private var prepared: ComposePanel? = null
@@ -139,7 +150,11 @@ internal object ComposeHost {
         val panel = ready ?: ComposePanel()
         panel.setContent {
             Theme {
-                CompositionLocalProvider(LocalWindow provides control, LocalPlatformPrefetchScheduler provides ListPrefetch) {
+                CompositionLocalProvider(
+                    LocalWindow provides control,
+                    LocalPlatformPrefetchScheduler provides ListPrefetch,
+                    LocalFontFamilyResolver provides (warmFonts ?: LocalFontFamilyResolver.current),
+                ) {
                     Box(Modifier.fillMaxSize()) {
                         Root(
                             openDownloads = false,
@@ -195,9 +210,8 @@ internal object ComposeHost {
 
     fun checkPlayer(): Int = try {
         // Load one class from each runtime module added beyond the defaults in desktop/build.gradle.kts. A trimmed runtime
-        // can lack one while the Gradle run on the full JDK works, as happened when dbus-java needed jdk.security.auth.
+        // can lack one while the Gradle run on the full JDK works.
         listOf(
-            "com.sun.security.auth.module.UnixSystem",
             "javax.naming.directory.InitialDirContext",
             "sun.misc.Unsafe",
             "sun.security.ec.ECKeyFactory",

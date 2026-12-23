@@ -55,7 +55,16 @@ private interface LibMpv : Library {
 }
 
 @Suppress("FunctionName")
-private interface LibC : Library { fun setlocale(category: Int, locale: String): Pointer? }
+private interface LibC : Library {
+    fun setlocale(category: Int, locale: String): Pointer?
+    fun dlopen(name: String, flags: Int): Pointer?
+    fun malloc_trim(pad: Long): Int
+}
+
+private const val RTLD_LAZY = 1
+private const val RTLD_NOLOAD = 4
+private const val PRELOAD_KEY = "mpv.preload"
+private val PRELOADS = listOf("libsmbclient.so.0", "libshaderc_shared.so.1", "libsrt.so.1.5", "libcaca.so.0")
 
 private object Lib {
     /** Linux runtime packages ship only the versioned name (Debian's libmpv2 has libmpv.so.2), and Windows builds name the DLL libmpv-2. */
@@ -440,13 +449,40 @@ class Mpv(options: Map<String, String>) {
                 render = null
                 lib.mpv_terminate_destroy(ctx)
             }
+            // glibc would keep the memory the player freed, over 100 MB, for reuse. This hands it back to the system.
+            if (System.getProperty("os.name").startsWith("Linux")) Native.load("c", LibC::class.java).malloc_trim(0)
         }
     }
 
     companion object {
         private val closer = Executors.newSingleThreadExecutor { task -> Thread(task, "mpv-close").apply { isDaemon = true } }
+
+        /**
+         * Loads libmpv before the first playback needs it. On Linux it pulls in about 300 libraries, and each symbol one of
+         * them needs is searched for through all of them in turn. The [PRELOADS] and their own libraries need the symbols
+         * that take longest to find. Loaded first, they search only among themselves, which halves the work. Which of them
+         * this system's libmpv uses shows only once it is loaded, so the first run of each version notes that for the next
+         * ones: loading one for nothing would waste time and memory.
+         */
         fun warmLibrary() {
-            catching { Lib.mpv }
+            if (!System.getProperty("os.name").startsWith("Linux")) {
+                catching { Lib.mpv }
+                return
+            }
+            val store = DesktopPlatform.store
+            val version = DesktopPlatform.versionName
+            val noted = (store[PRELOAD_KEY] as String?)?.split(' ')
+            catching {
+                val libc = Native.load("c", LibC::class.java)
+                if (noted?.first() == version) {
+                    noted.drop(1).forEach { libc.dlopen(it, RTLD_LAZY) }
+                    Lib.mpv
+                } else {
+                    Lib.mpv
+                    val used = PRELOADS.filter { libc.dlopen(it, RTLD_LAZY or RTLD_NOLOAD) != null }
+                    store.edit { put(PRELOAD_KEY, (listOf(version) + used).joinToString(" ")) }
+                }
+            }
         }
     }
 }

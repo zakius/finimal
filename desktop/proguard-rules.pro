@@ -18,10 +18,6 @@
 -keep interface * extends com.sun.jna.Library { *; }
 -keep interface * extends com.sun.jna.Callback { *; }
 
-# dbus-java builds proxies of the screensaver interfaces and finds its transport by ServiceLoader.
--keep class org.freedesktop.dbus.** { *; }
--keep interface * extends org.freedesktop.dbus.interfaces.DBusInterface { *; }
-
 # What jars register in META-INF/services must stay: ProGuard, unlike R8, doesn't keep it on its own.
 -keep class * implements kotlinx.coroutines.internal.MainDispatcherFactory { *; }
 

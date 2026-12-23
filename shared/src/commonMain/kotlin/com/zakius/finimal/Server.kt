@@ -26,6 +26,7 @@ import kotlin.math.abs
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.exception.InvalidStatusException
@@ -89,8 +90,9 @@ class Server {
         App.platform.configure(this)
         apiClientFactory = OkHttpFactory(App.http.newBuilder().addNetworkInterceptor { chain ->
             val response = chain.proceed(chain.request())
-            val date = response.headers.getDate("Date")
-            if (date != null) setClock(date.time)
+            // Not headers.getDate: its SimpleDateFormat loads every locale's calendar rules, 1.7 MB, on the first answer.
+            val date = catching { DateTimeFormatter.RFC_1123_DATE_TIME.parse(response.header("Date")) }.getOrNull()
+            if (date != null) setClock(Instant.from(date).toEpochMilli())
             response
         }.build())
     }
@@ -211,11 +213,26 @@ class Server {
 
     suspend fun userName(): String = io { api.userApi.getCurrentUser().content.name.orEmpty() }
 
-    suspend fun libraries(): List<BaseItemDto> =
+    /**
+     * The list [fetch] asks for with the one request it makes through the client it is given. When the server's answer
+     * is the one [held] came from, this is the held list and the answer isn't decoded: a library's is several hundred KB,
+     * and between two visits it rarely changes.
+     */
+    suspend fun answer(held: AppCache.ListEntry?, fetch: suspend Server.(ApiClient) -> List<BaseItemDto>): ListAnswer {
+        val client = ComparingClient(api, held?.digest)
+        return try {
+            val items = fetch(client)
+            ListAnswer(items, client.digest, client.body)
+        } catch (_: SameAnswer) {
+            ListAnswer(held!!.items, held.digest, client.body, known = true)
+        }
+    }
+
+    suspend fun libraries(api: ApiClient = this.api): List<BaseItemDto> =
         io { api.userViewApi.getUserViews(userId).content.items }
             .filter { it.collectionType == CollectionType.MOVIES || it.collectionType == CollectionType.TVSHOWS }
 
-    suspend fun items(parentId: String?, sort: Sort, unplayedOnly: Boolean, search: String): List<BaseItemDto> =
+    suspend fun items(parentId: String?, sort: Sort, unplayedOnly: Boolean, search: String, api: ApiClient = this.api): List<BaseItemDto> =
         io { api.libraryApi.getItems(
             userId = userId,
             parentId = if (parentId != null) UUID.fromString(parentId) else null,
@@ -285,14 +302,14 @@ class Server {
         }.toMap()
     }
 
-    suspend fun seasons(seriesId: String): List<BaseItemDto> =
+    suspend fun seasons(seriesId: String, api: ApiClient = this.api): List<BaseItemDto> =
         io { api.showApi.getSeasons(UUID.fromString(seriesId), userId, enableUserData = true, enableImages = false).content.items }
 
     /**
      * All episodes of a series in season order, or only one season's. [sources] adds media sources (with file sizes)
      * and the overview, which stored downloads need.
      */
-    suspend fun episodes(seriesId: String, seasonId: String? = null, sources: Boolean = false): List<BaseItemDto> =
+    suspend fun episodes(seriesId: String, seasonId: String? = null, sources: Boolean = false, api: ApiClient = this.api): List<BaseItemDto> =
         io { api.showApi.getEpisodes(
             UUID.fromString(seriesId),
             userId,
@@ -315,7 +332,7 @@ class Server {
     }
 
     /** Null when the item has no such image, so no request is made. The tag changes with the image, which keeps caches fresh. */
-    fun imageUrl(item: BaseItemDto, type: ImageType = ImageType.PRIMARY, width: Int = 400): String? {
+    fun imageUrl(item: BaseItemDto, type: ImageType = ImageType.PRIMARY, width: Int = App.platform.posterWidth): String? {
         val tag = item.imageTags?.get(type) ?: return null
         val base = api.baseUrl
         var template = imageUrls

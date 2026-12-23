@@ -376,7 +376,7 @@ class LibrariesFastView(
                 seedLibrariesLastGood(placeholders, fromNetwork = false)
                 AppCache.prefetchLibrariesFromDisk(currentEntries.map { it.id })
             } else {
-                val disk = withContext(Dispatchers.IO) { ListSnapshots.read(key) }
+                val disk = withContext(Dispatchers.IO) { ListSnapshots.readLibraries(key) }
                 if (disk != null && !disposed) {
                     seedLibrariesLastGood(disk, fromNetwork = false)
                     renderEntries(disk.map { LibraryEntry(it.id.toString(), it.name.orEmpty()) })
@@ -409,7 +409,7 @@ class LibrariesFastView(
             result.onSuccess { list ->
                 val prev = AppCache.getList(key)?.items
                 seedLibrariesLastGood(list, fromNetwork = true)
-                launch(Dispatchers.IO) { ListSnapshots.writeIfChanged(key, list, prev) }
+                launch(Dispatchers.IO) { ListSnapshots.writeLibrariesIfChanged(key, list, prev) }
                 val mapped = list.map { LibraryEntry(it.id.toString(), it.name.orEmpty()) }
                 if (mapped != entries) renderEntries(mapped)
                 val ids = mapped.map { it.id }
