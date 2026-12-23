@@ -8,7 +8,9 @@ done
 # glibc gives each thread its own heap, up to 8 per core. Posters are decoded and freed on dozens of threads, and what
 # they free stays resident in each heap.
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-4}"
-exec "$app/finimal" -Djava.home="$app" -Dcompose.application.resources.dir="$app/resources" \
+# New objects' share of the heap before a collection. By default it grows with the computer's memory, past what a whole
+# session allocates, so nothing was ever freed. A start allocates just under this.
+exec "$app/finimal" -Xmn32m -Djava.home="$app" -Dcompose.application.resources.dir="$app/resources" \
   -Dskiko.rendering.laf.global=false -Dskiko.linux.autodpi=false \
   -Dskiko.library.path="$app" -Djna.boot.library.path="$app" -Djna.nounpack=true \
   -Dfinimal.version=@VERSION@ "$@"
