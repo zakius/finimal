@@ -224,7 +224,7 @@ class Server {
             val items = fetch(client)
             ListAnswer(items, client.digest, client.body)
         } catch (_: SameAnswer) {
-            ListAnswer(held!!.items, held.digest, body = null)
+            ListAnswer(held!!.items, held.digest, client.body, known = true)
         }
     }
 

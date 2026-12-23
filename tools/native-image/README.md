@@ -35,7 +35,10 @@ with a missing class or method. Re-trace after changes:
    `desktop/build/verify-run-command.txt`, after `finimal-verify build`.
 2. `FAKE_BUS=portal finimal-verify launch`, then `tools/native-image/journey.sh`, then `finimal-verify stop`. Repeat with
    `FAKE_BUS=screensaver` and a playback, and with `launch --logged-out` and a login. Each run merges into `config/`.
-3. Run `finimal-verify build` again, so verification uses the JVM command line.
+3. Read `git diff config/` and keep only the entries the change needs. The agent also lists every lambda, string
+   concatenation and pattern switch by a generated name, which native-image finds by itself, and security providers and
+   resources the app left out on purpose. They keep unused code in the binary.
+4. Run `finimal-verify build` again, so verification uses the JVM command line.
 
 `startup-bench.sh` compares start, first click, navigation latency, CPU and memory with 0.10.24, the last rpm that ran
 on Java.

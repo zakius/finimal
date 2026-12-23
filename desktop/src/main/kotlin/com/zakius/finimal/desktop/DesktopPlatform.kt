@@ -48,7 +48,7 @@ object DesktopPlatform : Platform {
     // mpv decodes everything, so nothing transcodes unless the "Direct play up to" setting caps the height.
     override val transcodeHeight = 2160
     // At 100% scale a poster is about 150 pixels wide, and one 400 wide takes 1 MB of memory. The largest scale of the
-    // connected screens decides, since the window can move between them.
+    // screens connected at the start decides, since the window can move between them.
     override val posterWidth by lazy {
         val screens = if (GraphicsEnvironment.isHeadless()) emptyArray() else GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices
         val scale = screens.maxOfOrNull { screen -> screen.defaultConfiguration.defaultTransform.scaleX } ?: 1.0

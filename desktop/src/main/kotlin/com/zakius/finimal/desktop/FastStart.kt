@@ -1152,6 +1152,8 @@ private class WrappedText(textFont: Font, color: Color) : JComponent() {
 
     override fun getPreferredSize() = Dimension(TEXT_WIDTH, lines().size * getFontMetrics(font).height)
     override fun getMaximumSize(): Dimension = preferredSize
+    // In a window too small for the panel, the layout uses this one, by default a single pixel.
+    override fun getMinimumSize(): Dimension = preferredSize
 
     override fun paintComponent(g: Graphics) {
         val g2 = g.create() as Graphics2D

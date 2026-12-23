@@ -8,8 +8,8 @@ import org.jellyfin.sdk.model.ClientInfo
 import org.jellyfin.sdk.model.DeviceInfo
 import org.jellyfin.sdk.model.api.BaseItemDto
 
-/** A list and the server's answer it was decoded from. [body] is null when that is the answer the app already had. */
-class ListAnswer(val items: List<BaseItemDto>, val digest: String?, val body: ByteArray?)
+/** A list and the server's answer it was decoded from. [known] when that is the answer the app already had. */
+class ListAnswer(val items: List<BaseItemDto>, val digest: String?, val body: ByteArray?, val known: Boolean = false)
 
 /** Two 32-bit checksums, enough to notice a change. SHA-1 took a fifth as long as the decoding it is there to skip. */
 internal fun digestOf(body: ByteArray): String {
@@ -37,9 +37,9 @@ internal class ComparingClient(private val api: ApiClient, private val known: St
     ): RawResponse {
         val response = api.request(method, pathTemplate, pathParameters, queryParameters, requestBody)
         val answered = digestOf(response.body)
-        if (answered == known) throw SameAnswer()
         digest = answered
         body = response.body
+        if (answered == known) throw SameAnswer()
         return response
     }
 

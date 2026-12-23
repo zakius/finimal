@@ -3,7 +3,6 @@ package com.zakius.finimal
 import finimal.core.catching
 import finimal.core.writeAtomically
 import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
 import java.security.MessageDigest
 import java.io.File
@@ -133,6 +132,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.jellyfin.sdk.api.client.exception.InvalidStatusException
+import org.jellyfin.sdk.api.client.util.ApiSerializer
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ImageType
@@ -155,7 +155,6 @@ data class LibraryEntry(val id: String, val name: String)
  */
 @OptIn(ExperimentalSerializationApi::class)
 object ListSnapshots {
-    private val json by lazy { Json { ignoreUnknownKeys = true } }
     private val dir get() = File(App.platform.appCache, "lists")
     private fun hexHash(key: List<Any?>): String = App.sha1Hex(key.joinToString("\u0000"))
     private fun file(key: List<Any?>) = File(dir, "${hexHash(key)}.json")
@@ -167,9 +166,9 @@ object ListSnapshots {
             val body = file(key).readBytes()
             if (body[0] == '['.code.toByte()) {
                 // Up to 0.10.26 the app saved the decoded items.
-                ListAnswer(json.decodeFromStream<List<BaseItemDto>>(body.inputStream()), digest = null, body = null)
+                ListAnswer(ApiSerializer.json.decodeFromStream<List<BaseItemDto>>(body.inputStream()), digest = null, body = null)
             } else {
-                ListAnswer(json.decodeFromStream<BaseItemDtoQueryResult>(body.inputStream()).items, digestOf(body), body = null)
+                ListAnswer(ApiSerializer.json.decodeFromStream<BaseItemDtoQueryResult>(body.inputStream()).items, digestOf(body), body = null)
             }
         }.getOrNull()
     }
@@ -182,7 +181,10 @@ object ListSnapshots {
     @Synchronized
     fun write(key: List<Any?>, answer: ListAnswer) {
         val body = answer.body ?: return
-        if (key.size == 2) return writeFastLibraries(key, answer.items)
+        val libraries = key.size == 2
+        // Android's "Clear cache" can remove the file while the app runs.
+        if (answer.known && (if (libraries) fastLibrariesFile(key) else file(key)).exists()) return
+        if (libraries) return writeFastLibraries(key, answer.items)
         catching {
             dir.mkdirs()
             file(key).writeAtomically(sync = false) { out -> out.write(body) }
@@ -422,7 +424,8 @@ private fun loadFresh(
                         val list = result.getOrThrow()
                         val fetched = answer!!
                         AppCache.putList(cacheKey, list, fromNetwork = true, localChanges = changesBefore, digest = fetched.digest)
-                        if (persist) launch(Dispatchers.IO) { ListSnapshots.write(cacheKey, fetched) }
+                        // Not in this effect's scope: leaving the screen would cancel the save, and the next answer may be the same.
+                        if (persist) App.platform.scope.launch(Dispatchers.IO) { ListSnapshots.write(cacheKey, fetched) }
                         last = Pair(k, result)
                     }
                     prev != null && prev.first == k && prev.second.isSuccess -> refreshError = result.exceptionOrNull()

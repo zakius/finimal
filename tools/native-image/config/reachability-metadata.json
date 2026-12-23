@@ -5306,14 +5306,6 @@
     },
     {
       "module": "java.desktop",
-      "glob": "javax/swing/text/html/default.css"
-    },
-    {
-      "module": "java.desktop",
-      "glob": "javax/swing/text/html/parser/html32.bdtd"
-    },
-    {
-      "module": "java.desktop",
       "glob": "sun/awt/resources/awt_en.properties"
     },
     {

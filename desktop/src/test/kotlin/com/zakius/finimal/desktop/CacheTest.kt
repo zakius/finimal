@@ -169,7 +169,7 @@ class CacheTest {
     @Test fun anUnchangedAnswerKeepsTheHeldListAndIsNotDecoded() = runBlocking {
         useTempPlatform()
         val id = UUID.randomUUID()
-        fun body(name: String) = """{"Items":[{"Id":"$id","Name":"$name","Type":"Movie","MediaType":"Video"}],"TotalRecordCount":1,"StartIndex":0}"""
+        fun body(name: String) = """{"Items":[{"Id":"$id","Name":"$name","Type":"Movie","MediaType":"Video","VideoType":"FromANewerServer"}],"TotalRecordCount":1,"StartIndex":0}"""
         val bodies = ArrayDeque(listOf(body("A"), body("A"), body("B")))
         val web = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         web.createContext("/") { exchange ->
@@ -194,7 +194,10 @@ class CacheTest {
         val same = load(held)
         assertSame(held.items, same.items)
         assertEquals(held.digest, same.digest)
-        assertNull(same.body)
+        val file = App.platform.appCache.resolve("lists").listFiles()!!.single()
+        file.delete()
+        ListSnapshots.write(key, same)
+        assertEquals(held.items, ListSnapshots.read(key)?.items, "a removed file is saved again")
 
         assertEquals("B", load(held).items.single().name)
         web.stop(0)
