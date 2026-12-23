@@ -1,6 +1,6 @@
 package com.zakius.finimal
 
-import java.security.MessageDigest
+import java.util.zip.CRC32
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.HttpMethod
 import org.jellyfin.sdk.api.client.RawResponse
@@ -11,7 +11,12 @@ import org.jellyfin.sdk.model.api.BaseItemDto
 /** A list and the server's answer it was decoded from. [body] is null when that is the answer the app already had. */
 class ListAnswer(val items: List<BaseItemDto>, val digest: String?, val body: ByteArray?)
 
-internal fun digestOf(body: ByteArray): String = MessageDigest.getInstance("SHA-1").digest(body).toHexString()
+/** Two 32-bit checksums, enough to notice a change. SHA-1 took a fifth as long as the decoding it is there to skip. */
+internal fun digestOf(body: ByteArray): String {
+    val crc = CRC32()
+    crc.update(body)
+    return "${crc.value} ${body.contentHashCode()}"
+}
 
 /** Thrown out of the SDK's call, which would otherwise decode the answer. */
 internal class SameAnswer : RuntimeException(null, null, false, false)
