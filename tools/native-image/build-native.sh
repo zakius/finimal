@@ -28,7 +28,10 @@ docker run --rm --name "finimal-native-build-$$" -u "$(id -u):$(id -g)" -e HOME=
     java -cp "$cp" "$here/JniConfig.java" "$jdk"/lib/lib{awt,awt_xawt,awt_headless,fontmanager,javajpeg,lcms,jawt}.so \
       "$app"/*.so > "$out/jni/reachability-metadata.json"
     javac -cp "$jdk/lib/svm/builder/svm.jar:$cp" -d "$out/substitutions" "$here/substitutions/Substitutions.java"
-    native-image -J-Xmx10g --no-fallback -march=compatibility --enable-native-access=ALL-UNNAMED \
+    # Java looks for certificates and hashes in these, too: Kerberos, smart cards, LDAP servers. HTTPS needs none of them.
+    grep -vE "^security.provider.*=(SunSASL|SunJGSS|XMLDSig|SunPCSC|JdkLDAP|JdkSASL|SunPKCS11)" "$jdk/conf/security/java.security" |
+      awk "/^security.provider/ { sub(/[0-9]+/, ++n) } { print }" > "$out/java.security"
+    native-image -J-Xmx10g -J-Djava.security.properties=="$out/java.security" --no-fallback -march=compatibility --enable-native-access=ALL-UNNAMED \
       --add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED \
       --exclude-config okhttp-jvm native-image.properties \
       --enable-http --enable-https --features=okhttp3.internal.graal.OkHttpFeature \
