@@ -40,7 +40,9 @@ with a missing class or method. Re-trace after changes:
 `startup-bench.sh` compares start, first click, navigation latency, CPU and memory with 0.10.24, the last rpm that ran
 on Java.
 
-`fake-bus.py` stands in for the desktop portal and org.freedesktop.ScreenSaver, so the D-Bus inhibit is traced too.
+`fake-bus.py` stands in for the desktop portal and org.freedesktop.ScreenSaver, for checking that a playback keeps the
+screen on. Give its bus a config without service folders: with the stock session config the bus starts the real portals,
+and the document portal then takes over the desktop session's mount.
 
 ## What doesn't come from the trace
 

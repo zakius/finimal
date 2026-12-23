@@ -26,10 +26,11 @@ docker run --rm --name "finimal-native-build-$$" -u "$(id -u):$(id -g)" -e HOME=
     here=$1 cp=$2 out=$3 app=$4 jdk=/opt/graalvm
     java -cp "$cp" "$here/JniConfig.java" "$jdk"/lib/lib{awt,awt_xawt,awt_headless,fontmanager,javajpeg,lcms,jawt}.so \
       "$app"/*.so > "$out/jni/reachability-metadata.json"
+    javac -cp "$jdk/lib/svm/builder/svm.jar" -d "$out/substitutions" "$here/substitutions/Substitutions.java"
     native-image -J-Xmx10g --no-fallback -march=compatibility --enable-native-access=ALL-UNNAMED \
       --add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED \
       -H:ConfigurationFileDirectories="$here/config,$here/extra,$out/jni" -H:IncludeLocales=en,pl \
-      -cp "$cp" com.zakius.finimal.desktop.MainKt -o "$out/image/finimal"
+      -cp "$cp:$out/substitutions" com.zakius.finimal.desktop.MainKt -o "$out/image/finimal"
     # AWT reads java.home/lib: Skia loads libjawt.so from there (native-image does not emit it), and the font setup asks
     # fontconfig only when that folder exists.
     cp "$jdk/lib/libjawt.so" "$app/lib/"

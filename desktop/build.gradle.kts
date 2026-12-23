@@ -39,8 +39,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
     jna("net.java.dev.jna:jna:5.19.1")
     implementation(files(jnaTrimmed))
-    implementation("com.github.hypfvieh:dbus-java-core:5.2.2")
-    implementation("com.github.hypfvieh:dbus-java-transport-native-unixsocket:5.2.2")
     testImplementation(kotlin("test"))
 }
 
@@ -74,8 +72,8 @@ compose.desktop {
             vendor = "zakius"
             licenseFile = rootProject.file("LICENSE")
             appResourcesRootDir = layout.projectDirectory.dir("resources")
-            // Modules beyond java.base and the desktop ones: OkHttp's DNS and TLS, JNA, and dbus-java's login as the user's uid.
-            modules("java.naming", "jdk.crypto.ec", "jdk.unsupported", "jdk.security.auth")
+            // Modules beyond java.base and the desktop ones: OkHttp's DNS and TLS, and JNA.
+            modules("java.naming", "jdk.crypto.ec", "jdk.unsupported")
             windows {
                 iconFile = rootProject.file("packaging/finimal.ico")
                 menuGroup = "finimal"

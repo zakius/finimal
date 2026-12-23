@@ -195,9 +195,8 @@ internal object ComposeHost {
 
     fun checkPlayer(): Int = try {
         // Load one class from each runtime module added beyond the defaults in desktop/build.gradle.kts. A trimmed runtime
-        // can lack one while the Gradle run on the full JDK works, as happened when dbus-java needed jdk.security.auth.
+        // can lack one while the Gradle run on the full JDK works.
         listOf(
-            "com.sun.security.auth.module.UnixSystem",
             "javax.naming.directory.InitialDirContext",
             "sun.misc.Unsafe",
             "sun.security.ec.ECKeyFactory",
