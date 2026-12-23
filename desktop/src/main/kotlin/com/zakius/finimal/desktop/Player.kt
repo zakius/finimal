@@ -369,6 +369,12 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
         lastPositionMs = startMs
         if (startMs > 0) resumedAt = startMs
         val loadUrl = withContext(Dispatchers.IO) { url() }
+        // The scratch buffers the file on disk, so mpv needs only a little of it in memory, not its default 150 + 50 MiB.
+        // A transcode is buffered nowhere else and keeps the default.
+        if (!transcoding) {
+            mpv.set("demuxer-max-bytes", "32MiB")
+            mpv.set("demuxer-max-back-bytes", "16MiB")
+        }
         mpv.load(loadUrl, startMs / 1000.0)
         if (!transcoding) {
             launch(App.buffers) {
