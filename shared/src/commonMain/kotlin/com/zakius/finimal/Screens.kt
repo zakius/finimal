@@ -178,6 +178,7 @@ object ListSnapshots {
     }
 
     // One writer at a time: a prefetch and a screen can save the same list, and both would stream into one temp file.
+    // Clearing waits its turn too, so it never pulls the folder away from a writer.
     @Synchronized
     fun write(key: List<Any?>, answer: ListAnswer) {
         val body = answer.body ?: return
@@ -191,6 +192,7 @@ object ListSnapshots {
         }
     }
 
+    @Synchronized
     fun writeLibrariesIfChanged(key: List<Any?>, list: List<BaseItemDto>, previous: List<BaseItemDto>?) {
         val same = previous != null && previous.size == list.size &&
             previous.indices.all { i -> previous[i].id == list[i].id && previous[i].name == list[i].name }
@@ -218,6 +220,7 @@ object ListSnapshots {
         }
     }
 
+    @Synchronized
     fun clear() { dir.deleteRecursively() }
 
     /** Reads Libraries (lightweight TSV only, zero SDK/JSON classes) off the main thread at app start. */
