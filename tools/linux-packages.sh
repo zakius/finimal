@@ -44,7 +44,7 @@ dpkg-deb --root-owner-group -Zxz -b "$root" "dist/finimal_${version}_amd64.deb" 
 rm -r "$root/DEBIAN"
 
 cp packaging/finimal.spec "$stage/"
-build="rpmbuild -bb --define '_topdir /tmp/rpmbuild' --define 'stage $root' --define 'version $version' $stage/finimal.spec && cp /tmp/rpmbuild/RPMS/x86_64/*.rpm $PWD/dist/"
+build="rpmbuild -bb --define '_topdir /tmp/rpmbuild' --define 'stage $root' --define 'version $version' $stage/finimal.spec && cp /tmp/rpmbuild/RPMS/x86_64/finimal-$version-1.x86_64.rpm $PWD/dist/"
 if command -v rpmbuild > /dev/null; then bash -c "$build"
 else
   docker run --rm -v "$stage:$stage" -v "$PWD/dist:$PWD/dist" fedora:latest bash -c \
