@@ -12,6 +12,7 @@ import finimal.core.catching
 import java.awt.GraphicsEnvironment
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -83,6 +84,9 @@ object DesktopPlatform : Platform {
     override fun bufferBytes() = DesktopMedia.bufferBytes()
     override fun evictBuffer() = DesktopMedia.evict()
     override fun clearBuffer() = DesktopMedia.clearBuffer()
+    /** The images being prefetched. Two prefetches at once ask for the same posters, and Coil would decode them twice. */
+    private val prefetching = ConcurrentHashMap.newKeySet<String>()
+
     override fun prefetchImages(urls: List<String>, diskOnly: Boolean) {
         ComposeHost.registerImageLoader()
         val ctx = PlatformContext.INSTANCE
@@ -90,14 +94,19 @@ object DesktopPlatform : Platform {
         val networkPolicy = if (diskOnly) CachePolicy.DISABLED else CachePolicy.ENABLED
         // Not enqueue(), which starts every request on the UI thread.
         for (url in urls) {
+            if (!prefetching.add(url)) continue
             scope.launch(Dispatchers.Default) {
-                loader.execute(
-                    ImageRequest.Builder(ctx)
-                        .data(url)
-                        .size(Size.ORIGINAL)
-                        .networkCachePolicy(networkPolicy)
-                        .build()
-                )
+                try {
+                    loader.execute(
+                        ImageRequest.Builder(ctx)
+                            .data(url)
+                            .size(Size.ORIGINAL)
+                            .networkCachePolicy(networkPolicy)
+                            .build()
+                    )
+                } finally {
+                    prefetching.remove(url)
+                }
             }
         }
     }

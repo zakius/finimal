@@ -325,6 +325,8 @@ object AppCache {
         val (base, user) = accountPrefix()
         val key = listOf("libs-net", base, user, libraryIds.take(2))
         launchSpeculative(key) {
+            // An answer that arrives before the saved list is read can't be recognised as the same, and is decoded too.
+            inFlightPrefetches[listOf("libs-disk", base, user, libraryIds)]?.join()
             for ((index, id) in libraryIds.take(2).withIndex()) {
                 if (generation.get() != gen) return@launchSpeculative
                 val sort = App.prefs.librarySort(id)
