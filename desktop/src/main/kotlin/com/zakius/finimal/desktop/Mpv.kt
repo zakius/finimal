@@ -58,6 +58,7 @@ private interface LibMpv : Library {
 private interface LibC : Library {
     fun setlocale(category: Int, locale: String): Pointer?
     fun dlopen(name: String, flags: Int): Pointer?
+    fun malloc_trim(pad: Long): Int
 }
 
 private const val RTLD_LAZY = 1
@@ -448,6 +449,8 @@ class Mpv(options: Map<String, String>) {
                 render = null
                 lib.mpv_terminate_destroy(ctx)
             }
+            // glibc would keep the memory the player freed, over 100 MB, for reuse. This hands it back to the system.
+            if (System.getProperty("os.name").startsWith("Linux")) Native.load("c", LibC::class.java).malloc_trim(0)
         }
     }
 
