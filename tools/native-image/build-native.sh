@@ -19,6 +19,7 @@ docker build -q -t finimal-graal:local "$here" >/dev/null
 # system language only for the locales included.
 # sun.awt.X11 is opened for Main.kt's nameNativeImageWindowClass.
 # -march=compatibility: the default (x86-64-v3) needs AVX2, which Celeron and Pentium laptop CPUs lacked until 2020.
+# OkHttp's own arguments include every charset Java knows, 6 MB of tables. Its others are repeated here.
 docker run --rm --name "finimal-native-build-$$" -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$repo:$repo" -v "$gradle_home/caches:$gradle_home/caches:ro" \
   finimal-graal:local bash -c '
@@ -29,6 +30,8 @@ docker run --rm --name "finimal-native-build-$$" -u "$(id -u):$(id -g)" -e HOME=
     javac -cp "$jdk/lib/svm/builder/svm.jar" -d "$out/substitutions" "$here/substitutions/Substitutions.java"
     native-image -J-Xmx10g --no-fallback -march=compatibility --enable-native-access=ALL-UNNAMED \
       --add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED \
+      --exclude-config okhttp-jvm native-image.properties \
+      --enable-http --enable-https --features=okhttp3.internal.graal.OkHttpFeature \
       -H:ConfigurationFileDirectories="$here/config,$here/extra,$out/jni" -H:IncludeLocales=en,pl \
       -cp "$cp:$out/substitutions" com.zakius.finimal.desktop.MainKt -o "$out/image/finimal"
     # AWT reads java.home/lib: Skia loads libjawt.so from there (native-image does not emit it), and the font setup asks
