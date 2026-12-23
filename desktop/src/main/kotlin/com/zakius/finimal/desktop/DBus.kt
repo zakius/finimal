@@ -20,13 +20,9 @@ import java.util.HexFormat
  */
 internal class DBus private constructor(private val channel: SocketChannel) : Closeable {
     private val selector = Selector.open()
+    private val key = channel.register(selector, SelectionKey.OP_READ)
     private var serial = 0
     private var deadline = 0L
-
-    init {
-        channel.configureBlocking(false)
-        channel.register(selector, SelectionKey.OP_READ)
-    }
 
     override fun close() {
         selector.close()
@@ -66,10 +62,11 @@ internal class DBus private constructor(private val channel: SocketChannel) : Cl
         call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello")
     }
 
-    // The messages are a few hundred bytes, which the socket's buffer always takes at once.
     private fun write(bytes: ByteArray) {
         val buffer = ByteBuffer.wrap(bytes)
-        while (buffer.hasRemaining()) channel.write(buffer)
+        while (buffer.hasRemaining()) {
+            if (channel.write(buffer) == 0) await(SelectionKey.OP_WRITE)
+        }
     }
 
     private fun read(length: Int): ByteArray {
@@ -77,13 +74,18 @@ internal class DBus private constructor(private val channel: SocketChannel) : Cl
         while (buffer.hasRemaining()) {
             val n = channel.read(buffer)
             if (n < 0) throw IOException("D-Bus: closed")
-            if (n > 0) continue
-            val left = (deadline - System.nanoTime()) / 1_000_000
-            if (left <= 0) throw IOException("D-Bus: no reply")
-            selector.select(left)
-            selector.selectedKeys().clear()
+            if (n == 0) await(SelectionKey.OP_READ)
         }
         return buffer.array()
+    }
+
+    /** Waits until the socket is ready for [operation], or throws at the call's deadline. */
+    private fun await(operation: Int) {
+        val left = (deadline - System.nanoTime()) / 1_000_000
+        if (left <= 0) throw IOException("D-Bus: no reply")
+        key.interestOps(operation)
+        selector.select(left)
+        selector.selectedKeys().clear()
     }
 
     class Reply(private val body: ByteArray, private val signature: String?, order: ByteOrder) {
@@ -153,14 +155,15 @@ internal class DBus private constructor(private val channel: SocketChannel) : Cl
             val channel = SocketChannel.open(StandardProtocolFamily.UNIX)
             val bus = try {
                 channel.connect(address)
+                channel.configureBlocking(false)
                 DBus(channel)
-            } catch (e: IOException) {
+            } catch (e: Throwable) {
                 channel.close()
                 throw e
             }
             try {
                 bus.authenticate()
-            } catch (e: IOException) {
+            } catch (e: Throwable) {
                 bus.close()
                 throw e
             }

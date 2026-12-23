@@ -17,7 +17,6 @@ private interface Kernel32 : com.sun.jna.Library {
  */
 object ScreenSaver {
     private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "screensaver").apply { isDaemon = true } }
-    private var bus: DBus? = null
     private var release: (() -> Unit)? = null
 
     fun inhibit(on: Boolean) = worker.execute {
@@ -45,20 +44,19 @@ object ScreenSaver {
             check(kernel.SetThreadExecutionState(flags) != 0) { "SetThreadExecutionState failed" }
             return { kernel.SetThreadExecutionState(ES_CONTINUOUS) } // ES_CONTINUOUS alone clears the other flags.
         }
-        // The desktop drops an inhibition when the connection that asked for it closes, so the bus stays open.
-        val conn = bus ?: DBus.session()
-        bus = conn
-        return try {
-            holdThroughPortal(conn)
-        } catch (e: IOException) {
-            try {
-                holdThroughScreenSaver(conn)
+        // The desktop drops an inhibition when the connection that asked for it closes. So each hold has its own, and closing
+        // it also drops one that the portal granted only after its reply timed out.
+        val bus = DBus.session()
+        try {
+            val undo = try {
+                holdThroughPortal(bus)
             } catch (e: IOException) {
-                // A bus that restarted needs a new connection next time.
-                conn.close()
-                bus = null
-                throw e
+                holdThroughScreenSaver(bus)
             }
+            return { bus.use { undo() } }
+        } catch (e: Throwable) {
+            bus.close()
+            throw e
         }
     }
 
