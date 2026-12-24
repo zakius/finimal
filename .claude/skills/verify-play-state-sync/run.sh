@@ -28,6 +28,9 @@ one-account         | NoLostProgress | Accounts={"a"}                           
 two-accounts        | NoLostProgress |                                                               | pass
 own-account         | OwnAccountOnly |                                                               | pass
 own-account-flush   | OwnAccountOnly | Reports=FALSE                                                 | pass
+play                | NoLostProgress | Accounts={"a"} Plays=TRUE                                     | pass
+play-two-accounts   | NoLostProgress | Reports=FALSE Plays=TRUE                                      | pass
+play-newest         | PlayStartsFromNewest | Accounts={"a"} Plays=TRUE                               | pass
 7639821-flush       | NoLostProgress | Accounts={"a"} Edits=FALSE FlushRecheck=FALSE FlushLock=FALSE | Init ReportStamp IdleStop ReportCheck FlushSnapshot ReportStamp ReportCheck FlushFetch ReportSend ReportConfirm FlushCheck FlushSend
 7639821-owner       | OwnAccountOnly | UsesOwner=FALSE                                               | Init ReportStamp ReportCheck Switch ReportSend
 7639821-owner-flush | OwnAccountOnly | UsesOwner=FALSE Reports=FALSE                                 | Init EditStamp FlushSnapshot FlushFetch FlushCheck Switch FlushSend
@@ -35,6 +38,7 @@ own-account-flush   | OwnAccountOnly | Reports=FALSE                            
 7cbbb32-item-lock   | NoLostProgress | Accounts={"a"} Edits=FALSE FlushLock=FALSE                    | Init ReportStamp IdleStop ReportCheck FlushSnapshot FlushFetch FlushCheck ReportStamp ReportCheck ReportSend ReportConfirm FlushSend
 fix-stamp-on-disk   | NoLostProgress | Accounts={"a"} StampOnDisk=FALSE                              | Init ReportStamp EditStamp EditRecord ReportRecord ReportCheck ReportSend ReportConfirm
 fix-redate          | NoLostProgress | Accounts={"a"} RedateNewer=FALSE                              | Init ReportStamp ReportCheck EditStamp ReportSend ReportConfirm FlushSnapshot FlushFetch FlushCheck FlushConfirm
+fix-play-item-lock  | NoLostProgress | Accounts={"a"} Plays=TRUE PlayLock=FALSE                      | Init ReportStamp ReportCheck EditStamp ReportSend PlayRead PlayFetch PlayPick
 '
 
 COVERED=($(awk '/^## Coverage/{on=1;next} /^## /{on=0} on && /^\|/' "$HERE/SKILL.md" | grep -o '`[a-z][^`.]*/[^`]*\.kt`' | tr -d '`' | sort -u))
