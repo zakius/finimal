@@ -126,7 +126,7 @@ class MpvTest {
 
     @Test fun aStartAtAKeyframeKeepsWhatPlaysThere() {
         val start = opened(22.0) { mpv ->
-            assertEquals("Began earlier", mpv.get("sub-text"), "a subtitle that began before the keyframe")
+            waitFor(what = "the subtitle that began before the keyframe") { mpv.get("sub-text") == "Began earlier" }
             assertEquals("2", mpv.get("aid"))
         }
         assertEquals(16.0, start, 0.01)
