@@ -38,6 +38,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import finimal.core.MAX_EARLY_START_MS
 import finimal.core.RECONNECT_WINDOW_MS
 import finimal.core.Reconnect
 import finimal.core.catching
@@ -375,7 +376,7 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
             mpv.set("demuxer-max-bytes", "32MiB")
             mpv.set("demuxer-max-back-bytes", "16MiB")
         }
-        mpv.load(loadUrl, startMs / 1000.0)
+        mpv.load(loadUrl, startMs / 1000.0, atKeyframe = !transcoding && startMs > MAX_EARLY_START_MS)
         if (!transcoding) {
             launch(App.buffers) {
                 var len = DesktopMedia.lengthOf(item)

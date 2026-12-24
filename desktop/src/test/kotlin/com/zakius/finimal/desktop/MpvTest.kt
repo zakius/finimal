@@ -95,6 +95,55 @@ class MpvTest {
     }
 
     /**
+     * Opens keyframes.mkv at [start], picking the Polish audio and subtitles as a remembered language does, and returns where
+     * playback began. The clip has keyframes at 0, 8, 16, 24 and 50 s and a subtitle from 15.5 to 19 s. It was made with:
+     * ffmpeg -f lavfi -i testsrc=d=60:s=64x48:r=5 -f lavfi -i anullsrc=r=8000:cl=mono:d=60 -f lavfi -i anullsrc=r=8000:cl=mono:d=60
+     * -i line.srt -map 0 -map 1 -map 2 -map 3 -c:v libx264 -g 1000 -sc_threshold 0 -force_key_frames 0,8,16,24,50 -c:a flac
+     * -c:s srt -metadata:s:a:0 language=eng -metadata:s:a:1 language=pol -metadata:s:s:0 language=pol keyframes.mkv
+     */
+    private fun opened(start: Double, atKeyframe: Boolean = true, check: (Mpv) -> Unit = {}): Double {
+        val clip = File.createTempFile("keyframes", ".mkv")
+        javaClass.getResourceAsStream("/keyframes.mkv")!!.use { input -> clip.outputStream().use { input.copyTo(it) } }
+        val mpv = Mpv(mapOf("ao" to "null", "pause" to "yes"))
+        try {
+            mpv.resize(64, 48)
+            mpv.onLoaded = {
+                mpv.set("aid", "2")
+                mpv.set("sid", "1")
+            }
+            mpv.load(clip.path, start, atKeyframe)
+            waitFor(what = "the start") { mpv.loaded && !mpv.buffering }
+            // A start that is corrected lands twice.
+            Thread.sleep(500)
+            waitFor(what = "the corrected start") { !mpv.buffering }
+            check(mpv)
+            return mpv.get("time-pos")!!.toDouble()
+        } finally {
+            mpv.close()
+            clip.delete()
+        }
+    }
+
+    @Test fun aStartAtAKeyframeKeepsWhatPlaysThere() {
+        val start = opened(22.0) { mpv ->
+            assertEquals("Began earlier", mpv.get("sub-text"), "a subtitle that began before the keyframe")
+            assertEquals("2", mpv.get("aid"))
+        }
+        assertEquals(16.0, start, 0.01)
+        assertEquals(22.0, opened(22.0, atKeyframe = false), 0.01)
+    }
+
+    @Test fun aStartFarFromAKeyframeIsExact() = assertEquals(47.0, opened(47.0), 0.01)
+
+    @Test fun seeksAfterAStartAtAKeyframeAreExact() {
+        val end = opened(22.0) { mpv ->
+            mpv.seek(4.0)
+            waitFor(what = "the seek") { mpv.position < 5 && !mpv.buffering }
+        }
+        assertEquals(4.0, end, 0.01)
+    }
+
+    /**
      * tracks.mkv was made with:
      * ffmpeg -f lavfi -i testsrc=duration=1:size=64x48:rate=5 -f lavfi -i anullsrc=r=8000:cl=stereo:d=1
      * -f lavfi -i anullsrc=r=48000:cl=5.1:d=1 -i one-line.srt -map 0 -map 1 -map 2 -map 3 -c:v ffv1 -c:a flac -c:s srt
