@@ -192,22 +192,30 @@ class Server {
         App.expiredUserName = null
     }
 
-    /** Removes the current account; [keepAccount] only ends its session, keeping its name and PIN for the next login. */
-    fun logout(keepAccount: Boolean = false) {
+    /** Removes the current account. */
+    fun logout() {
+        synchronized(App) { prefs.logout() }
+        dropSession()
+    }
+
+    /** Not under the App lock: downloads take a lock of their own, and holding that one they ask for App's. */
+    private fun dropSession() {
         recorded.clear()
         AppCache.clear()
         ListSnapshots.clear()
-        synchronized(App) { if (keepAccount) prefs.endSession() else prefs.logout() }
         api.update(accessToken = null)
         App.downloads?.accountChanged()
     }
 
+    /** The server refused the token: ends the session, but keeps the account's name and PIN for the next login. */
     fun expire() {
-        val name = synchronized(App) {
-            prefs.accounts().firstOrNull { it.userId == prefs.userId }?.name
+        synchronized(App) {
+            if (!loggedIn) return // Another request was refused first. A second pass would clear the name the login shows.
+            val name = prefs.accounts().firstOrNull { it.userId == prefs.userId }?.name
+            App.expiredUserName = name?.ifBlank { null }
+            prefs.endSession()
         }
-        App.expiredUserName = name?.ifBlank { null }
-        logout(keepAccount = true)
+        dropSession()
         App.sessionExpired = true
     }
 
