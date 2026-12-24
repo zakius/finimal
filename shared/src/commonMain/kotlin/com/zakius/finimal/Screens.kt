@@ -412,7 +412,9 @@ private fun loadFresh(
                     Result.failure(pushed)
                 } else {
                     catching {
-                        val fetched = App.server.answer(existingEntry, block)
+                        // Not on a refresh, which asks for what is on the server now.
+                        val joined = if (refresh == 0) AppCache.joinPrefetch(cacheKey) else null
+                        val fetched = joined ?: App.server.answer(existingEntry, block)
                         answer = fetched
                         if (fetched.items === shownItems) shownItems
                         else withContext(Dispatchers.Default) { keepUnchanged(shownItems, fetched.items) }
@@ -1117,7 +1119,10 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
                             Poster(
                                 item,
                                 statusesState = null,
-                                onClick = { push(Screen.Series(item.id.toString(), item.name.orEmpty())) },
+                                onClick = {
+                                    hoveredItem.value = null // The screen it opens loads the series itself.
+                                    push(Screen.Series(item.id.toString(), item.name.orEmpty()))
+                                },
                                 onFocusOrHover = { hoveredItem.value = item },
                             )
                         } else {

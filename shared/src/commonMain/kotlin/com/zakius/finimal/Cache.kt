@@ -4,12 +4,16 @@ import finimal.core.catching
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ImageType
@@ -42,6 +46,8 @@ object AppCache {
         val fetchedAtMs: Long,
     )
 
+    private class ListPrefetch(val localChangesAtStart: Int, val answer: Deferred<ListAnswer?>)
+
     private val lock = Any()
     private val generation = AtomicInteger(0)
 
@@ -57,6 +63,7 @@ object AppCache {
 
     private val inFlightItems = ConcurrentHashMap<List<Any?>, Deferred<BaseItemDto>>()
     private val inFlightSegments = ConcurrentHashMap<List<Any?>, Deferred<List<org.jellyfin.sdk.model.api.MediaSegmentDto>>>()
+    private val inFlightLists = ConcurrentHashMap<List<Any?>, ListPrefetch>()
     private val inFlightPrefetches = ConcurrentHashMap<Any, Job>()
 
     private fun accountPrefix(): Pair<String?, String?> = App.prefs.baseUrl to App.prefs.userId
@@ -278,6 +285,39 @@ object AppCache {
         return active.await()
     }
 
+    /** Asks the server for a list ahead of its screen, which can take the answer over with [joinPrefetch]. Null when it fails. */
+    private fun CoroutineScope.prefetchList(
+        key: List<Any?>,
+        held: ListEntry?,
+        fetch: suspend Server.(ApiClient) -> List<BaseItemDto>,
+    ): Deferred<ListAnswer?> {
+        val changes = App.localChangesCount
+        val answer = async(start = CoroutineStart.LAZY) { catching { App.server.answer(held, fetch) }.getOrNull() }
+        // With progress still to push, the answer is one from before the push, which a screen must not show as fresh.
+        if (!App.server.hasPendingWork()) {
+            val prefetch = ListPrefetch(changes, answer)
+            inFlightLists[key] = prefetch
+            answer.invokeOnCompletion { inFlightLists.remove(key, prefetch) }
+        }
+        answer.start()
+        return answer
+    }
+
+    /**
+     * The answer of the prefetch now asking for this list, if there is one and no play state changed here since it
+     * started. Null also when that prefetch fails or is cancelled: the caller then asks for itself.
+     */
+    suspend fun joinPrefetch(key: List<Any?>): ListAnswer? {
+        val prefetch = inFlightLists[key] ?: return null
+        if (prefetch.localChangesAtStart != App.localChangesCount || App.server.hasPendingWork()) return null
+        return try {
+            prefetch.answer.await()
+        } catch (_: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
+    }
+
     /**
      * Speculatively reads saved disk snapshots for [libraryIds] into memory and pre-decodes their top posters into
      * Coil's memory cache (disk-only on metered networks), so tapping a library paints immediately with zero spinner.
@@ -335,9 +375,8 @@ object AppCache {
                 val existing = getList(cacheKey)
                 if (existing != null && isListFresh(existing, maxAgeMs = 30_000L)) continue
                 val changes = App.localChangesCount
-                val answer = catching {
-                    App.server.answer(existing) { api -> items(id, sort, unplayed, "", api) }
-                }.getOrNull() ?: return@launchSpeculative
+                val answer = prefetchList(cacheKey, existing) { api -> items(id, sort, unplayed, "", api) }.await()
+                    ?: return@launchSpeculative
                 if (generation.get() != gen) return@launchSpeculative
                 val list = answer.items
                 putList(cacheKey, list, fromNetwork = true, localChanges = changes, digest = answer.digest)
@@ -375,12 +414,8 @@ object AppCache {
             val fetchEpisodes = episodesCached == null || !isListFresh(episodesCached, maxAgeMs = 30_000L)
             if (!fetchSeasons && !fetchEpisodes) return@launchSpeculative
             val changes = App.localChangesCount
-            val sJob = if (fetchSeasons) async {
-                catching { App.server.answer(seasonsCached) { api -> seasons(seriesId, api) } }.getOrNull()
-            } else null
-            val eJob = if (fetchEpisodes) async {
-                catching { App.server.answer(episodesCached) { api -> episodes(seriesId, api = api) } }.getOrNull()
-            } else null
+            val sJob = if (fetchSeasons) prefetchList(seasonsKey, seasonsCached) { api -> seasons(seriesId, api) } else null
+            val eJob = if (fetchEpisodes) prefetchList(episodesKey, episodesCached) { api -> episodes(seriesId, api = api) } else null
             val s = sJob?.await()
             val e = eJob?.await()
             if (generation.get() != gen) return@launchSpeculative
@@ -446,6 +481,7 @@ object AppCache {
         inFlightItems.clear()
         inFlightSegments.values.forEach { it.cancel() }
         inFlightSegments.clear()
+        inFlightLists.clear() // Their requests end with the prefetches that made them.
         inFlightPrefetches.values.forEach { it.cancel() }
         inFlightPrefetches.clear()
     }
