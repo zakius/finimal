@@ -31,6 +31,11 @@ class ScratchTest {
     @Volatile private var dropEvery = -1L
     @Volatile private var bytesPerSecond = Long.MAX_VALUE
     @Volatile private var hang = false
+    /** What the server sends, so a test can replace the file. Each version has its own [lastModified]. */
+    @Volatile private var served = content
+    @Volatile private var lastModified: String? = "Mon, 14 Dec 2026 10:43:48 GMT"
+    /** The server answers a range from the start of the chunk it falls in, and says so. */
+    @Volatile private var alignRange = false
     private val starts = CopyOnWriteArrayList<Long>()
 
     private val origin = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
@@ -50,7 +55,10 @@ class ScratchTest {
                     ex.sendResponseHeaders(status, -1)
                     return@createContext
                 }
-                val start = if (from != null && honorRange) from.toInt() else 0
+                val content = served
+                if (lastModified != null) ex.responseHeaders.add("Last-Modified", lastModified)
+                var start = if (from != null && honorRange) from.toInt() else 0
+                if (alignRange) start -= start % chunk
                 if (from != null && honorRange) {
                     ex.responseHeaders.add("Content-Range", "bytes $start-${content.size - 1}/${content.size}")
                     ex.sendResponseHeaders(206, (content.size - start).toLong())
@@ -212,15 +220,125 @@ class ScratchTest {
     }
 
     @Test fun aConnectionThatDropsAfterProgressIsRetriedWithoutALongerWait() {
-        // Half a chunk, 16 ms, after a whole one: its sync ends before the drop, as with 4 MiB chunks, and doesn't cut the wait.
-        dropEvery = 5L * chunk + chunk / 2
+        // Part of a chunk after a whole one: its sync ends before the drop, as with 4 MiB chunks, and doesn't cut the wait.
+        dropEvery = 4L * chunk + chunk * 3 / 4
         bytesPerSecond = 2 * 1024 * 1024
         val began = System.currentTimeMillis()
         entry().download()
         val took = System.currentTimeMillis() - began
-        assertEquals(listOf(0L, 5L * chunk, 10L * chunk, 15L * chunk), starts.toList())
+        assertEquals(listOf(0L, 4L, 9L, 14L), starts.map { it / chunk })
+        assertEquals(starts.toList(), starts.sorted())
         // Three drops: waits of 1 s each, not 1, 2 and 4 s.
         assertTrue(took < 5_500, "took $took ms")
+    }
+
+    @Test fun aDownloadGetsThroughWhenNoConnectionLastsForAWholeChunk() {
+        val others = (0..15).filter { it != 5 }
+        onDisk(*others.toIntArray())
+        dropEvery = chunk / 4L
+        // Four connections, 1 s apart: longer than the stall limit, but each one adds bytes.
+        entry().download(stallMs = 2_500)
+        assertTrue(starts.size >= 4, "starts $starts")
+        assertStored(content)
+    }
+
+    /** Breaks the first connection halfway chunk 0, then runs [change] during the wait before the retry and downloads the file. */
+    private fun downloadBrokenAtHalfAChunk(change: () -> Unit) {
+        dropAfter = chunk / 2L
+        val e = entry()
+        e.demand(0, Long.MAX_VALUE, Scratch.Priority.BUFFER).use {
+            assertFailsWith<java.io.InterruptedIOException> { e.read(chunk / 2L, ByteArray(10), 0, 10, 5_000) }
+            change()
+            e.download()
+        }
+    }
+
+    /** Where each request started; "kept" is somewhere in the half chunk, since the last few milliseconds before a break may not reach the disk. */
+    private fun requests() = starts.map { if (it in 1..chunk / 2) "kept" else "$it" }
+
+    private fun assertStored(expected: ByteArray) {
+        reopen()
+        val e = entry()
+        assertTrue(e.complete)
+        get().use { r -> assertContentEquals(expected, r.body.bytes()) }
+    }
+
+    private val replacement = ByteArray(content.size) { (it * 17 % 241).toByte() }
+
+    @Test fun aBrokenChunkIsContinuedWhereItStopped() {
+        downloadBrokenAtHalfAChunk {}
+        assertEquals(listOf("0", "kept"), requests())
+        assertStored(content)
+    }
+
+    @Test fun aFileReplacedOnTheServerIsNotMixedIntoABrokenChunk() {
+        downloadBrokenAtHalfAChunk {
+            served = replacement
+            lastModified = "Tue, 15 Dec 2026 10:43:48 GMT"
+        }
+        assertEquals(listOf("0", "kept", "0"), requests())
+        assertStored(replacement)
+    }
+
+    @Test fun aBrokenChunkStartsOverWhenTheServerDoesNotTellVersionsApart() {
+        lastModified = null
+        downloadBrokenAtHalfAChunk { served = replacement }
+        assertEquals(listOf(0L, 0L), starts.toList())
+        assertStored(replacement)
+    }
+
+    @Test fun aBrokenChunkStartsOverWhenTheServerIgnoresTheRange() {
+        downloadBrokenAtHalfAChunk {
+            served = replacement
+            honorRange = false
+        }
+        assertStored(replacement)
+    }
+
+    @Test fun aBrokenChunkStartsOverWhenTheServerAnswersFromAnotherOffset() {
+        downloadBrokenAtHalfAChunk { alignRange = true }
+        assertEquals(listOf("0", "kept", "0"), requests())
+        assertStored(content)
+    }
+
+    @Test fun aBrokenChunkStartsOverWhenItsPartIsGone() {
+        downloadBrokenAtHalfAChunk { assertTrue(File(dir, "k/0.part").delete()) }
+        assertEquals(listOf("0", "kept", "0"), requests())
+        assertStored(content)
+    }
+
+    @Test fun aFileOfAnotherSizeIsRejectedAfterABrokenChunk() {
+        assertFailsWith<WrongFile> {
+            downloadBrokenAtHalfAChunk { served = content.copyOf(content.size + 1) }
+        }
+    }
+
+    @Test fun aBrokenChunkIsContinuedAfterAReaderElsewhere() {
+        downloadBrokenAtHalfAChunk {
+            get(range = "bytes=${12 * chunk}-${13 * chunk - 1}").use { r -> assertContentEquals(slice(12 * chunk, 13 * chunk), r.body.bytes()) }
+        }
+        assertEquals(listOf("0", "${12 * chunk}", "kept"), requests().take(3))
+        assertStored(content)
+    }
+
+    @Test fun aBrokenChunkOfADeletedEntryIsNotContinued() {
+        dropAfter = chunk / 2L
+        val old = entry()
+        old.demand(0, Long.MAX_VALUE, Scratch.Priority.BUFFER).use {
+            assertFailsWith<java.io.InterruptedIOException> { old.read(chunk / 2L, ByteArray(10), 0, 10, 5_000) }
+        }
+        assertTrue(scratch.delete("k"))
+        served = replacement
+        entry().download()
+        assertEquals(listOf(0L, 0L), starts.toList())
+        assertStored(replacement)
+    }
+
+    @Test fun aContinuedChunkThatCannotBeStoredIsFetchedAgain() {
+        scratch.onStorageFull = { File(dir, "k/0").deleteRecursively() }
+        downloadBrokenAtHalfAChunk { File(dir, "k/0/x").mkdirs() }
+        assertTrue(starts.count { it == 0L } >= 2, "starts $starts")
+        assertStored(content)
     }
 
     @Test fun aFailureTheFillerRecoveredFromDoesNotFailALaterRead() {
