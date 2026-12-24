@@ -87,27 +87,21 @@ object DesktopPlatform : Platform {
     /** The images being prefetched. Two prefetches at once ask for the same posters, and Coil would decode them twice. */
     private val prefetching = ConcurrentHashMap.newKeySet<String>()
 
-    override fun prefetchImages(urls: List<String>, diskOnly: Boolean) {
-        ComposeHost.registerImageLoader()
-        val ctx = PlatformContext.INSTANCE
-        val loader = SingletonImageLoader.get(ctx)
-        val networkPolicy = if (diskOnly) CachePolicy.DISABLED else CachePolicy.ENABLED
-        // Not enqueue(), which starts every request on the UI thread.
-        for (url in urls) {
-            if (!prefetching.add(url)) continue
-            scope.launch(Dispatchers.Default) {
-                try {
-                    loader.execute(
-                        ImageRequest.Builder(ctx)
-                            .data(url)
-                            .size(Size.ORIGINAL)
-                            .networkCachePolicy(networkPolicy)
-                            .build()
-                    )
-                } finally {
-                    prefetching.remove(url)
-                }
-            }
+    override suspend fun prefetchImage(url: String, diskOnly: Boolean) {
+        if (!prefetching.add(url)) return
+        try {
+            ComposeHost.registerImageLoader()
+            val ctx = PlatformContext.INSTANCE
+            val loader = SingletonImageLoader.get(ctx)
+            loader.execute(
+                ImageRequest.Builder(ctx)
+                    .data(url)
+                    .size(Size.ORIGINAL)
+                    .networkCachePolicy(if (diskOnly) CachePolicy.DISABLED else CachePolicy.ENABLED)
+                    .build()
+            )
+        } finally {
+            prefetching.remove(url)
         }
     }
 }

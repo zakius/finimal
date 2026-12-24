@@ -20,7 +20,6 @@ import coil3.serviceLoaderEnabled
 import coil3.size.Size
 import androidx.profileinstaller.ProfileInstaller
 import androidx.work.Configuration
-import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import finimal.core.catching
@@ -30,7 +29,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import okhttp3.Dispatcher
 import okhttp3.OkHttp
 import okio.Path.Companion.toOkioPath
 import kotlin.concurrent.thread
@@ -89,9 +87,8 @@ class AndroidApp : Application(), Platform, SingletonImageLoader.Factory, Config
     // WorkManager initializes on first use instead of from its start-up provider before onCreate; see AndroidManifest.xml.
     override val workManagerConfiguration get() = Configuration.Builder().build()
 
-    // Images share the API client's connections but get their own higher-concurrency dispatcher so a grid of
-    // posters loads in parallel without queuing behind API calls. RGB_565 halves poster RAM & GPU upload cost.
-    // The only fetcher is added by hand, which skips a ServiceLoader scan of the APK on the first image.
+    // RGB_565 halves poster RAM & GPU upload cost. The only fetcher is added by hand, which skips a ServiceLoader scan of
+    // the APK on the first image.
     override fun newImageLoader(context: PlatformContext) = ImageLoader.Builder(context)
         .serviceLoaderEnabled(false)
         .allowRgb565(true)
@@ -107,12 +104,7 @@ class AndroidApp : Application(), Platform, SingletonImageLoader.Factory, Config
                 .build()
         }
         .components {
-            add(OkHttpNetworkFetcherFactory(callFactory = {
-                App.http.newBuilder().dispatcher(Dispatcher().apply {
-                    maxRequests = 64
-                    maxRequestsPerHost = 16
-                }).build()
-            }))
+            add(imageFetcher())
         }
         .build()
 
@@ -157,25 +149,19 @@ class AndroidApp : Application(), Platform, SingletonImageLoader.Factory, Config
     /** The images being prefetched. Two prefetches at once ask for the same posters, and Coil would decode them twice. */
     private val prefetching = ConcurrentHashMap.newKeySet<String>()
 
-    override fun prefetchImages(urls: List<String>, diskOnly: Boolean) {
-        val loader = SingletonImageLoader.get(this)
-        val networkPolicy = if (diskOnly) CachePolicy.DISABLED else CachePolicy.ENABLED
-        // Not enqueue(), which starts every request on the UI thread.
-        for (url in urls) {
-            if (!prefetching.add(url)) continue
-            scope.launch(Dispatchers.Default) {
-                try {
-                    loader.execute(
-                        ImageRequest.Builder(this@AndroidApp)
-                            .data(url)
-                            .size(Size.ORIGINAL)
-                            .networkCachePolicy(networkPolicy)
-                            .build()
-                    )
-                } finally {
-                    prefetching.remove(url)
-                }
-            }
+    override suspend fun prefetchImage(url: String, diskOnly: Boolean) {
+        if (!prefetching.add(url)) return
+        try {
+            val loader = SingletonImageLoader.get(this)
+            loader.execute(
+                ImageRequest.Builder(this)
+                    .data(url)
+                    .size(Size.ORIGINAL)
+                    .networkCachePolicy(if (diskOnly) CachePolicy.DISABLED else CachePolicy.ENABLED)
+                    .build()
+            )
+        } finally {
+            prefetching.remove(url)
         }
     }
     override suspend fun prefetchSubtitles(item: BaseItemDto) {

@@ -128,6 +128,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -283,7 +284,7 @@ private fun Modifier.focusMemory(key: Any): Modifier {
 
 /**
  * Builds a Coil [ImageRequest] at [Size.ORIGINAL] so Coil never waits for a layout pass before starting a fetch or
- * checking RAM cache, and matches [Platform.prefetchImages]'s cache keys 1:1.
+ * checking RAM cache, and matches [Platform.prefetchImage]'s cache keys 1:1.
  */
 @Composable
 private fun rememberImageRequest(url: String?): ImageRequest? {
@@ -302,17 +303,11 @@ private fun rememberImageRequest(url: String?): ImageRequest? {
 @Composable
 private fun PrefetchImages(list: List<BaseItemDto>, ahead: Int, width: Int, lastVisible: () -> Int?) {
     LaunchedEffect(list, lastVisible) {
-        var prefetchedThrough = -1
-        snapshotFlow(lastVisible).collect { last ->
-            if (last == null) return@collect
-            val end = (last + ahead).coerceAtMost(list.lastIndex)
-            val start = (prefetchedThrough + 1).coerceAtLeast(last + 1)
-            if (end <= prefetchedThrough || start > end) return@collect
-            prefetchedThrough = end
-            // Off the UI thread, which is drawing the scroll: asking whether the network is metered is a system call.
-            launch(Dispatchers.Default) {
-                val urls = (start..end).mapNotNull { i -> App.server.imageUrl(list[i], ImageType.PRIMARY, width) }
-                if (urls.isNotEmpty()) App.platform.prefetchImages(urls, diskOnly = App.platform.isMetered)
+        // Off the UI thread, which is drawing the scroll: asking whether the network is metered is a system call.
+        withContext(Dispatchers.Default) {
+            loadAhead(snapshotFlow(lastVisible).filterNotNull(), list.size, ahead) { i ->
+                val url = App.server.imageUrl(list[i], ImageType.PRIMARY, width)
+                if (url != null) App.platform.prefetchImage(url, diskOnly = App.platform.isMetered)
             }
         }
     }

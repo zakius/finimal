@@ -174,6 +174,7 @@ Rules:
 
 - Keep work that grows with the size of a library off the UI thread. A refresh is compared with the shown list on another thread and keeps the objects of unchanged items (`keepUnchanged`), so only changed rows are drawn again. Changing the sort is the exception: the cached list is sorted at once, so the new order shows without a blank frame.
 - A just opened poster grid fills over a few frames (`rememberGridFill`): a wide window holds 60 posters, and the first row shows sooner when the rest follow.
+- Posters load 16 at a time (`ImageClient`). A poster scrolled away gives up its place in the queue, so after a fling the posters on screen load next. Requests already sent run to their end: aborting them during a fling fills a slow link with replies nobody reads. Only the next 18 posters load ahead of the scroll.
 - Compose has no list prefetch on the desktop. `ListPrefetch` supplies one, so rows are composed between frames instead of in the frame that scrolls them in.
 - Measuring: `tools/gradle-in-container.sh :desktop:frameBench` drives the real screens against a fake server with 2,000 movies and prints the longest single piece of UI-thread work of each action, in CPU time, so a busy machine doesn't skew it.
 
