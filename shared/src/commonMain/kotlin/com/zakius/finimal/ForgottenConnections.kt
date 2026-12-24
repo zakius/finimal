@@ -2,6 +2,8 @@ package com.zakius.finimal
 
 import java.io.IOException
 import java.io.InterruptedIOException
+import kotlin.concurrent.thread
+import kotlin.math.abs
 import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.EventListener
@@ -23,12 +25,28 @@ class ForgottenConnections(
     // The pool measures idle time on a clock that stands still while a Linux or Android device sleeps.
     override fun callStart(call: Call) {
         val now = wallClock()
-        if (now - lastCall !in 0..IDLE_CONNECTION_MS) pool.evictAll()
+        if (abs(now - lastCall) > IDLE_CONNECTION_MS) dropIdle()
+        // Only now, so that a call starting meanwhile waits for the dead connections to be gone too.
         lastCall = now
     }
 
-    // All timeouts are InterruptedIOExceptions. A cancelled call, such as a poster scrolled past, fails with another one.
+    // All timeouts are InterruptedIOExceptions, and so is a read on an interrupted thread, which okio names "interrupted".
+    // A cancelled call, such as a poster scrolled past, fails with another exception.
     override fun callFailed(call: Call, ioe: IOException) {
-        if (ioe is InterruptedIOException) pool.evictAll()
+        if (ioe is InterruptedIOException && ioe.message != "interrupted") dropIdle()
+    }
+
+    /**
+     * Returns once no call can get a connection that was idle. Closing a dead TLS 1.3 connection waits for the server's
+     * goodbye until the read timeout, and evictAll closes one after another, taking each out of the pool just before.
+     * So as many threads as there are connections run it: each gets stuck on one at most, with that one out of the pool.
+     */
+    private fun dropIdle() {
+        while (pool.idleConnectionCount() > 0) {
+            repeat(pool.idleConnectionCount()) { thread(isDaemon = true, name = "drop idle connections") { pool.evictAll() } }
+            // Not a sleep: that would throw on an interrupted thread. Past the limit, a connection became idle meanwhile.
+            val until = System.nanoTime() + 20_000_000
+            while (pool.idleConnectionCount() > 0 && System.nanoTime() < until) Thread.yield()
+        }
     }
 }

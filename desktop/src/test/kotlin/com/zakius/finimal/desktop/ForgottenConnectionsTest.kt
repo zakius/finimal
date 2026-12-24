@@ -5,17 +5,21 @@ import com.zakius.finimal.App
 import com.zakius.finimal.ForgottenConnections
 import com.zakius.finimal.IDLE_CONNECTION_MS
 import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,12 +28,21 @@ import okhttp3.RequestBody.Companion.toRequestBody
 class ForgottenConnectionsTest {
     private val silentRequests = CopyOnWriteArrayList<String>()
     private val silentAsked = CountDownLatch(1)
+    private val slowBody = CountDownLatch(1)
     private val end = CountDownLatch(1)
     private val origin = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         executor = Executors.newCachedThreadPool()
         createContext("/ok") { exchange ->
             exchange.sendResponseHeaders(200, 2)
             exchange.responseBody.write("ok".toByteArray())
+            exchange.close()
+        }
+        createContext("/slow-body") { exchange ->
+            exchange.sendResponseHeaders(200, 2)
+            exchange.responseBody.write("o".toByteArray())
+            exchange.responseBody.flush()
+            slowBody.countDown()
+            end.await()
             exchange.close()
         }
         createContext("/silent") { exchange ->
@@ -105,6 +118,55 @@ class ForgottenConnectionsTest {
         now += IDLE_CONNECTION_MS + 1
         client.newCall(request("/ok").build()).execute().close()
         assertEquals(1, pool.connectionCount())
+        pool.evictAll()
+    }
+
+    @Test fun anInterruptedReadLeavesTheIdleConnections() {
+        openTwo(App.http)
+        var failure: Throwable? = null
+        val reader = thread {
+            failure = finimal.core.catching { App.http.newCall(request("/slow-body").build()).execute().use { it.body!!.bytes() } }.exceptionOrNull()
+        }
+        slowBody.await()
+        reader.interrupt()
+        end.countDown()
+        reader.join()
+        assertEquals("interrupted", failure?.message)
+        assertEquals(1, App.http.connectionPool.idleConnectionCount())
+    }
+
+    /** Sockets that wait in close, as a dead TLS 1.3 connection does in the JDK. */
+    private inner class StuckSockets : SocketFactory() {
+        @Volatile var stuck = true
+        override fun createSocket(): Socket = if (!stuck) Socket() else object : Socket() {
+            override fun close() {
+                end.await()
+                super.close()
+            }
+        }
+        override fun createSocket(host: String?, port: Int) = error("unused")
+        override fun createSocket(host: String?, port: Int, local: InetAddress?, localPort: Int) = error("unused")
+        override fun createSocket(host: InetAddress?, port: Int) = error("unused")
+        override fun createSocket(host: InetAddress?, port: Int, local: InetAddress?, localPort: Int) = error("unused")
+    }
+
+    @Test fun deadConnectionsThatTakeLongToCloseHoldUpNoCall() {
+        var now = 0L
+        val pool = ConnectionPool()
+        val sockets = StuckSockets()
+        val client = OkHttpClient.Builder().connectionPool(pool).socketFactory(sockets)
+            .eventListener(ForgottenConnections(pool) { now }).build()
+        openTwo(client)
+        sockets.stuck = false
+        now += IDLE_CONNECTION_MS + 1
+        val done = CountDownLatch(1)
+        thread {
+            client.newCall(request("/ok").build()).execute().close()
+            done.countDown()
+        }
+        assertTrue(done.await(10, TimeUnit.SECONDS), "the call waited for a dead connection to close")
+        assertEquals(1, pool.connectionCount())
+        end.countDown()
         pool.evictAll()
     }
 }
