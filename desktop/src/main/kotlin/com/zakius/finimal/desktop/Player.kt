@@ -111,6 +111,7 @@ import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
+import org.jellyfin.sdk.model.api.MediaSourceInfo
 import org.jellyfin.sdk.model.api.MediaSegmentDto
 import org.jellyfin.sdk.model.api.MediaSegmentType
 
@@ -376,6 +377,16 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
             mpv.set("demuxer-max-bytes", "32MiB")
             mpv.set("demuxer-max-back-bytes", "16MiB")
         }
+        if (!transcoding) {
+            // Chosen again once the file is loaded, where these tracks are then on already. Changing tracks that late makes
+            // mpv read from up to 11 s earlier, which moves a start at a keyframe back too.
+            val audioLang = prefs.audioLang(seriesKey)
+            val audio = trackId(source, if (audioLang != null) com.zakius.finimal.audioIndex(source, audioLang) else null)
+            if (audio != null) mpv.set("aid", audio)
+            val sub = prefs.subtitle(seriesKey)
+            val subtitle = if (sub == SubtitleChoice.Off) "no" else trackId(source, startSubtitle(source, sub)?.index)
+            if (subtitle != null) mpv.set("sid", subtitle)
+        }
         mpv.load(loadUrl, startMs / 1000.0, atKeyframe = !transcoding && startMs > MAX_EARLY_START_MS)
         if (!transcoding) {
             launch(App.buffers) {
@@ -534,6 +545,13 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
         },
         onTracksChosen = { audio, sub -> prefs.setTracks(seriesKey, audio, sub) },
     )
+}
+
+/** mpv's id for the stream the server lists at [index]. mpv counts the file's tracks of each type from 1. Null for one in its own file. */
+internal fun trackId(source: MediaSourceInfo, index: Int?): String? {
+    val streams = source.mediaStreams.orEmpty().filter { !it.isExternal }
+    val stream = streams.firstOrNull { it.index == index } ?: return null
+    return "${streams.count { it.type == stream.type && it.index <= stream.index }}"
 }
 
 private class Skip(val label: String, val onClick: () -> Unit)

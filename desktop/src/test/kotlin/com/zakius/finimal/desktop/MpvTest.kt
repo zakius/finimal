@@ -95,7 +95,7 @@ class MpvTest {
     }
 
     /**
-     * Opens keyframes.mkv at [start], picking the Polish audio and subtitles as a remembered language does, and returns where
+     * Opens keyframes.mkv at [start], with the Polish audio and subtitles chosen, as for a remembered language, and returns where
      * playback began. The clip has keyframes at 0, 8, 16, 24 and 50 s and a subtitle from 15.5 to 19 s. It was made with:
      * ffmpeg -f lavfi -i testsrc=d=60:s=64x48:r=5 -f lavfi -i anullsrc=r=8000:cl=mono:d=60 -f lavfi -i anullsrc=r=8000:cl=mono:d=60
      * -i line.srt -map 0 -map 1 -map 2 -map 3 -c:v libx264 -g 1000 -sc_threshold 0 -force_key_frames 0,8,16,24,50 -c:a flac
@@ -107,10 +107,8 @@ class MpvTest {
         val mpv = Mpv(mapOf("ao" to "null", "pause" to "yes"))
         try {
             mpv.resize(64, 48)
-            mpv.onLoaded = {
-                mpv.set("aid", "2")
-                mpv.set("sid", "1")
-            }
+            mpv.set("aid", "2")
+            mpv.set("sid", "1")
             mpv.load(clip.path, start, atKeyframe)
             waitFor(what = "the start") { mpv.loaded && !mpv.buffering }
             // A start that is corrected lands twice.
