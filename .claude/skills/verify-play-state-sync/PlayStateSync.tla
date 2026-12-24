@@ -32,7 +32,7 @@ Local(t, u) == [t |-> t, d |-> t, by |-> u, idle |-> FALSE]
 VARIABLES
     clock,    \* Server.now(): server clock, Server.kt:130
     cur,      \* the logged-in account: prefs.userId and the api token
-    pending,  \* pending[u]: account u's PendingStore entry (App.pending, Platform.kt:140)
+    pending,  \* pending[u]: account u's PendingStore entry (App.pending, Platform.kt:142)
     latest,   \* ghost: newest t recorded for account u
     server,   \* server[u]: the server's UserData for account u
     ed,       \* the one startOver or setPlayed between its now() and its record

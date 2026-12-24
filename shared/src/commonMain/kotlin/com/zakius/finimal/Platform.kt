@@ -72,8 +72,10 @@ object App {
     val server by lazy { Server() }
     val http by lazy {
         platform.beforeHttp()
+        val pool = ConnectionPool(16, IDLE_CONNECTION_MS, TimeUnit.MILLISECONDS)
         OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+            .connectionPool(pool)
+            .eventListener(ForgottenConnections(pool))
             .dispatcher(Dispatcher().apply {
                 maxRequests = 64
                 maxRequestsPerHost = 12
