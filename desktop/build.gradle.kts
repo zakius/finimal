@@ -44,6 +44,7 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    inputs.file(rootProject.file("tools/native-image/config/reachability-metadata.json")) // NativeImageConfigTest reads it.
     // Windows has no system libmpv, so the tests load the DLL tools/fetch-libmpv-windows.sh puts in the app's resources.
     if (System.getProperty("os.name").startsWith("Windows")) systemProperty("compose.application.resources.dir", file("resources/windows").path)
 }

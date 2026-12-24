@@ -12,6 +12,14 @@ s key s; sleep 1; s shot j-subs; s key Escape; s wait "Date added"
 s click "Seek & Hide"; sleep 4; s key Right Right Right; sleep 2; s shot j-seekhide; s key Escape; s wait "Date added"
 
 s wait "Date added"; s rclick "Subs Test"; s wait "Mark"; s shot j-menu; s key Escape
+# Marking must reach the server, both ways round, which also restores the item.
+played() { "$V" api "/Items?ids=54f15171b8f4c52c08819d2f3d376614&enableUserData=true" | jq '.Items[0].UserData.Played'; }
+for _ in 1 2; do
+  before=$(played); s rclick "Subs Test"; s wait "Mark"; s click "Mark"
+  echo "== the server has the mark"
+  for _ in $(seq 10); do after=$(played); [ "$after" != "$before" ] && break; sleep 1; done
+  [ -n "$after" ] && [ "$after" != "$before" ] && echo ok || echo "FAILED: Played is still $before on the server"
+done
 s xy 1364 132; s type hevc; s wait "Test (2021"; s key Escape; s key Escape; s wait Shows
 s click Shows; s wait Dette; s click Dette; s wait "Season 2"; s click "Season 1"; s wait "Episode 1"; s shot j-season
 s key Escape; s key Escape; s key Escape; s wait Movies
