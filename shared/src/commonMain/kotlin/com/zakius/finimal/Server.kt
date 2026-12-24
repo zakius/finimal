@@ -493,9 +493,9 @@ class Server {
         recorded[id] = state
         val pending = owner?.pending ?: App.pending
         pending.put(id, state)
-        App.downloads?.rememberState(id, state)
         recordVersion.incrementAndGet()
         App.bumpLocalChanges()
+        App.downloads?.rememberState(id, state)
         return owner
     }
 
@@ -527,12 +527,14 @@ class Server {
                 recorded.putAll(entries)
                 val pending = owner?.pending ?: App.pending
                 pending.putAll(entries)
+                recordVersion.incrementAndGet()
+                App.bumpLocalChanges()
+                // One synced file per downloaded episode. The rows don't wait for them: they read the pending state, which
+                // stays until a flush confirms it, and a flush starts on App.disk after this task.
                 val downloads = App.downloads
                 if (downloads != null) {
                     for ((id, state) in entries) downloads.rememberState(id, state)
                 }
-                recordVersion.incrementAndGet()
-                App.bumpLocalChanges()
                 owner
             }
         } finally {

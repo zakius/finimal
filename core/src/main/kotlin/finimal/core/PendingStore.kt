@@ -30,7 +30,10 @@ class PendingStore(private val file: File) {
 
     @Volatile private var empty = states.isEmpty()
 
-    @Synchronized fun get(itemId: String): PlayState? = states[itemId]
+    /** [states] as last saved. List rows read it, so they don't wait for the lock while a save is synced to disk. */
+    @Volatile private var saved: Map<String, PlayState> = states.toMap()
+
+    fun get(itemId: String): PlayState? = saved[itemId]
 
     fun isEmpty(): Boolean = empty
 
@@ -83,10 +86,12 @@ class PendingStore(private val file: File) {
     }
 
     private fun save() {
+        val copy = states.toMap()
         try {
-            file.writeAtomically(json.encodeToString(states.toMap()))
+            file.writeAtomically(json.encodeToString(copy))
         } catch (e: IOException) {
         }
+        saved = copy
     }
 
     private companion object {
