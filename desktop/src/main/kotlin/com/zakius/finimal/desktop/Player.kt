@@ -384,7 +384,9 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
             val subtitle = if (sub == SubtitleChoice.Off) "no" else trackId(source, startSubtitle(source, sub)?.index)
             if (subtitle != null) mpv.set("sid", subtitle)
         }
-        mpv.load(loadUrl, startMs / 1000.0, atKeyframe = !transcoding && startMs > MAX_EARLY_START_MS)
+        val seeksLate = !transcoding && source.container in LATE_SEEKING_CONTAINERS
+        if (seeksLate) mpv.searchFromEarlier()
+        mpv.load(loadUrl, startMs / 1000.0, atKeyframe = !transcoding && !seeksLate && startMs > MAX_EARLY_START_MS)
         if (!transcoding) {
             launch(App.buffers) {
                 var len = DesktopMedia.lengthOf(item)
@@ -554,6 +556,9 @@ internal fun trackId(source: MediaSourceInfo, index: Int?): String? {
     val stream = streams.firstOrNull { it.index == index } ?: return null
     return "${streams.count { it.type == stream.type && it.index <= stream.index }}"
 }
+
+/** The server's names for MPEG transport streams (.ts, .m2ts) and program streams (.mpg, .vob). See [Mpv.searchFromEarlier]. */
+private val LATE_SEEKING_CONTAINERS = setOf("ts", "mpeg")
 
 private class Skip(val label: String, val onClick: () -> Unit)
 

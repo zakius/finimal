@@ -451,6 +451,13 @@ class Mpv(options: Map<String, String>) {
         command("seek", "$seconds", if (exact) "absolute+exact" else "absolute+keyframes")
     }
 
+    /**
+     * For files without an index, where mpv goes to the keyframe after a position instead of the one before it, and so skips
+     * video. Exact starts and seeks then look for a keyframe from 10 s earlier, which is as far apart as encoders usually
+     * put them. That takes longer, so it isn't for every file.
+     */
+    fun searchFromEarlier() = set("hr-seek-demuxer-offset", "10")
+
     /** Plays the file's default audio track if the one set before [load] isn't in the file: mpv then plays no sound. */
     fun replaceMissingAudio(tracks: List<Track>) {
         if (tracks.any { it.type == "audio" && it.selected }) return
