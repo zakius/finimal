@@ -143,6 +143,8 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
         private var seq = 0L
         private var filler: Thread? = null
         private var call: Call? = null
+        /** The chunk [call] was made for, -1 when there is none. */
+        private var requested = -1
         /** The last failure, until a request works again. */
         private var error: IOException? = null
         /** Failures in a row without any lasting bytes fetched between them; sets how long [backOff] waits. */
@@ -261,7 +263,16 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
         internal fun wake() {
             invalidateTarget()
             notifyWaiters()
-            if (writing >= 0 && target() != writing) call?.cancel()
+            val next = target()
+            val unwanted = if (writing >= 0) {
+                next != writing
+            } else {
+                // The call still waits for its headers. When nobody wants anything it may go on, because a player often
+                // closes a request and asks for the same chunk again a moment later.
+                val waiting = requested >= 0 && nextMissing(requested) == requested
+                waiting && next != null && next != requested
+            }
+            if (unwanted) call?.cancel()
         }
 
         @Synchronized
@@ -470,7 +481,10 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                 val start = synchronized(this) {
                     while (true) {
                         val t = target()
-                        if (t != null) return@synchronized t
+                        if (t != null) {
+                            requested = t
+                            return@synchronized t
+                        }
                         if (demands.isEmpty() || gone) {
                             filler = null
                             return
@@ -509,6 +523,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                 } finally {
                     synchronized(this) {
                         call = null
+                        requested = -1
                         dropPart()
                     }
                 }

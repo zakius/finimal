@@ -44,6 +44,7 @@ class MpvTest {
             mpv.resize(1280, 960)
             mpv.load("av://lavfi:testsrc=duration=10:size=320x180:rate=25", 0.0)
             waitFor(what = "a frame at the video's size") { mpv.frame?.width == 320 }
+            waitFor(what = "the start") { mpv.playbackStart != null }
             assertEquals(240, mpv.frame?.height)
         } finally {
             mpv.close()
