@@ -111,6 +111,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.children
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -138,6 +139,7 @@ import androidx.media3.extractor.mkv.MatroskaExtractor
 import io.github.peerless2012.ass.media.AssHandler
 import io.github.peerless2012.ass.media.AssHandlerConfig
 import io.github.peerless2012.ass.media.kt.withAssSupport
+import io.github.peerless2012.ass.media.widget.AssSubtitleView
 import io.github.peerless2012.ass.media.parser.AssSubtitleParserFactory
 import io.github.peerless2012.ass.media.type.AssRenderType
 import kotlin.math.abs
@@ -190,12 +192,13 @@ fun PlayerScreen(itemId: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
             ))
         }
     }
-    val prewarmPlayer = remember { buildPlayer(context, prewarmView) }
-    val playerHandedOff = remember { booleanArrayOf(false) }
+    // Built before the item is known, so for direct play. Whoever takes it out of the holder has to release it.
+    val prewarmed = remember { arrayOf<ExoPlayer?>(buildPlayer(context, prewarmView, transcoding = false)) }
+    fun takePrewarmed() = prewarmed[0].also { prewarmed[0] = null }
     DisposableEffect(Unit) {
         carried = null
         onDispose {
-            if (!playerHandedOff[0]) prewarmPlayer.release()
+            takePrewarmed()?.release()
             if (carried == null) {
                 systemBars(activity, hidden = false)
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -308,8 +311,7 @@ fun PlayerScreen(itemId: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
             download,
             localPlaylist,
             prewarmView,
-            prewarmPlayer,
-            onTakeInitialPlayer = { playerHandedOff[0] = true },
+            ::takePrewarmed,
             carry,
             online,
             onBack,
@@ -326,8 +328,7 @@ private fun Playback(
     download: Download?,
     localPlaylist: java.io.File?,
     playerView: VideoView,
-    initialPlayer: ExoPlayer,
-    onTakeInitialPlayer: () -> Unit,
+    takePrewarmed: () -> ExoPlayer?,
     carry: Pair<Boolean, Boolean>?,
     online: Boolean,
     onBack: () -> Unit,
@@ -347,8 +348,9 @@ private fun Playback(
 
     val videoStream = remember(source) { videoInfo(source) }
     val cacheKey = remember(item) { Media.key(item) }
-    val initialTranscoding = remember { online && localPlaylist == null && download?.transcoded != false && !playsDirectly(item) }
-    var transcoding by remember { mutableStateOf(initialTranscoding) }
+    var transcoding by remember {
+        mutableStateOf(online && localPlaylist == null && download?.transcoded != false && !playsDirectly(item))
+    }
     var transcodeFromMs by remember { mutableStateOf<Long?>(null) }
     var playerError by remember { mutableStateOf<PlaybackException?>(null) }
     var reconnect by remember { mutableStateOf<Reconnect>(Reconnect.Idle) }
@@ -366,11 +368,12 @@ private fun Playback(
     val scope = rememberCoroutineScope()
 
     val player = remember(transcoding) {
-        if (transcoding == initialTranscoding) {
-            onTakeInitialPlayer()
-            initialPlayer
+        val prewarmed = takePrewarmed()
+        if (transcoding) {
+            prewarmed?.release()
+            buildPlayer(context, playerView, transcoding = true)
         } else {
-            buildPlayer(context, playerView)
+            prewarmed ?: buildPlayer(context, playerView, transcoding = false)
         }
     }
     // A new session ID per player. Reports carry it so the server ties them to the transcode job: a stop ends that job,
@@ -805,12 +808,21 @@ private fun Playback(
     }
 }
 
-private fun buildPlayer(context: Context, view: VideoView): ExoPlayer {
+private const val DIRECT_PLAY_BUFFER_BYTES = 32 * 1024 * 1024
+
+private fun buildPlayer(context: Context, view: VideoView, transcoding: Boolean): ExoPlayer {
     AudioDelay.watch(context)
     val renderers = AudioDelay.renderers(context).setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         .setEnableDecoderFallback(true)
     val load = DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 120_000, 1_000, 2_000)
-        .setBackBuffer(15_000, true).build()
+    if (transcoding) {
+        load.setBackBuffer(15_000, true)
+    } else {
+        // The scratch already buffers the file on disk. By default Media3 also keeps up to 138 MiB of it in memory, and many
+        // phones limit the whole Java heap to 192 MiB. No back buffer: it counts towards the target, so it would leave less
+        // to play.
+        load.setTargetBufferBytes(DIRECT_PLAY_BUFFER_BYTES)
+    }
     val audioAttributes = AudioAttributes.Builder()
         .setUsage(C.USAGE_MEDIA)
         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -825,12 +837,14 @@ private fun buildPlayer(context: Context, view: VideoView): ExoPlayer {
     }
     val sources = DefaultMediaSourceFactory(Media.playerFactory(), extractors).setSubtitleParserFactory(parsers)
     val player = ExoPlayer.Builder(context)
-        .setLoadControl(load)
+        .setLoadControl(load.build())
         .setAudioAttributes(audioAttributes, true)
         .setHandleAudioBecomingNoisy(true)
         .setMediaSourceFactory(sources)
         .setRenderersFactory(renderers.withAssSupport(ass))
         .build()
+    // The view outlives a player, and withAssSupport only adds: drop the overlay (and render thread) of the player before.
+    view.subtitleView.children.filterIsInstance<AssSubtitleView>().toList().forEach { view.subtitleView.removeView(it) }
     view.subtitleView.withAssSupport(ass)
     ass.init(player)
     player.addListener(shown)
