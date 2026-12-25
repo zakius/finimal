@@ -65,21 +65,24 @@ class EarlyListTest {
     private val seasonId = UUID.randomUUID().toString()
     private val ids = List(30) { UUID.randomUUID() }
     private val push = CountDownLatch(1)
+    private val firstList = CountDownLatch(1)
     private val secondList = CountDownLatch(1)
+    @Volatile private var firstListDate: LocalDateTime? = null
     private val lists = AtomicInteger()
+    private val pushes = AtomicInteger()
     @Volatile private var pushStatus = 200
     @Volatile private var firstListStatus = 200
     private val values = ConcurrentHashMap<String, Any>()
     private val dir = Files.createTempDirectory("early-list-test").toFile()
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    private fun answer(played: Boolean): ByteArray {
+    private fun answer(played: Boolean, date: LocalDateTime? = null): ByteArray {
         val items = ids.mapIndexed { i, id ->
             BaseItemDto(
                 id = id, type = BaseItemKind.EPISODE, name = "Episode", indexNumber = i + 1, parentIndexNumber = 1,
                 userData = UserItemDataDto(
                     playbackPositionTicks = 0, playCount = 0, isFavorite = false, played = played, key = "", itemId = id,
-                    lastPlayedDate = if (played) LocalDateTime.now() else null,
+                    lastPlayedDate = if (played) LocalDateTime.now() else date,
                 ),
             )
         }
@@ -95,12 +98,14 @@ class EarlyListTest {
             when {
                 path.endsWith("/Episodes") -> if (lists.incrementAndGet() == 1) {
                     status = firstListStatus
-                    body = answer(played = false)
+                    body = answer(played = false, firstListDate)
+                    if (firstListDate != null) firstList.await(20, TimeUnit.SECONDS)
                 } else {
                     secondList.await(20, TimeUnit.SECONDS)
                     body = answer(played = true)
                 }
                 path.endsWith("/UserData") -> {
+                    pushes.incrementAndGet()
                     push.await(20, TimeUnit.SECONDS)
                     status = pushStatus
                     body = ApiSerializer.json.encodeToString(UserItemDataDto(
@@ -166,6 +171,7 @@ class EarlyListTest {
 
     @AfterTest fun stop() {
         push.countDown()
+        firstList.countDown()
         secondList.countDown()
         ui { scene?.close() }
         web.stop(0)
@@ -223,6 +229,24 @@ class EarlyListTest {
         waitFor("the final list", always = { played(it) >= shownPlayed }) { cached?.fromNetwork == true }
         assertEquals(true, cached?.items?.all { it.userData?.played == true })
         assertEquals(2, lists.get())
+    }
+
+    /** A playback start dates the item on the server, then its pending state here again ([Server.reportStart]). */
+    @Test fun aStateDatedAgainDuringTheEarlyFetchStaysOnItsRow() {
+        firstListDate = LocalDateTime.now().plusMinutes(1)
+        open(pending = 25)
+        waitFor("the early fetch and the push") { lists.get() == 1 && pushes.get() > 0 }
+        for ((id, state) in App.pending.all()) App.pending.replace(id, state, state.copy(lastPlayedMs = state.lastPlayedMs!! + 120_000))
+        firstList.countDown()
+        waitFor("rows during the push") { rows(it) > 0 }
+        val shownPlayed = played(texts())
+        assertTrue(shownPlayed > 0)
+
+        App.pending.confirmAll(App.pending.all()) // The flush that pushed the new dates.
+        push.countDown()
+        waitFor("the second fetch", always = { played(it) == shownPlayed }) { lists.get() == 2 }
+        App.bumpLocalChanges()
+        repeat(50) { assertEquals(shownPlayed, played(texts())) }
     }
 
     @Test fun aNewerServerStateIsNotCoveredByAnOlderPendingOne() {

@@ -24,12 +24,15 @@ suspend fun CoroutineScope.flushShowing(fetch: suspend Server.() -> List<BaseIte
     val server = App.server
     if (!server.hasPendingWork()) return null
     // Read before the fetch, so it holds every state the answer may lack. On App.disk, after the stop of a player just left.
-    val pending = withContext(App.disk) { App.pending.all() }
+    val store = App.pending
+    val pending = withContext(App.disk) { store.all() }
     if (pending.size < LONG_QUEUE) return server.flush()
     val early = launch {
         // Errors are left to the push and the fetch after it, which meet the same ones.
         val list = catching { server.fetch() }.getOrNull() ?: return@launch
-        show(withContext(Dispatchers.Default) { withStates(list, pending) })
+        // A playback start dates the item on the server, and then its pending state here again. The date read before would lose.
+        val latest = pending + withContext(App.disk) { store.all() }
+        show(withContext(Dispatchers.Default) { withStates(list, latest) })
     }
     try {
         return server.flush()
