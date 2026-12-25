@@ -46,7 +46,10 @@ object AppCache {
         val fetchedAtMs: Long,
     )
 
-    private class ListPrefetch(val localChangesAtStart: Int, val answer: Deferred<ListAnswer?>)
+    private class ListPrefetch(val localChangesAtStart: Int, val answer: Deferred<Result<ListAnswer>>)
+
+    /** A running request for the whole list of a library that has no copy here. */
+    class FirstList(val key: List<Any?>, val localChangesAtStart: Int, val answer: Deferred<ListAnswer>)
 
     private val lock = Any()
     private val generation = AtomicInteger(0)
@@ -65,6 +68,7 @@ object AppCache {
     private val inFlightSegments = ConcurrentHashMap<List<Any?>, Deferred<List<org.jellyfin.sdk.model.api.MediaSegmentDto>>>()
     private val inFlightLists = ConcurrentHashMap<List<Any?>, ListPrefetch>()
     private val inFlightPrefetches = ConcurrentHashMap<Any, Job>()
+    private var firstList: FirstList? = null // Under [lock].
 
     private fun accountPrefix(): Pair<String?, String?> = App.prefs.baseUrl to App.prefs.userId
     fun listKey(vararg parts: Any?): List<Any?> {
@@ -285,14 +289,14 @@ object AppCache {
         return active.await()
     }
 
-    /** Asks the server for a list ahead of its screen, which can take the answer over with [joinPrefetch]. Null when it fails. */
+    /** Asks the server for a list ahead of its screen, which can take the answer over with [joinPrefetch]. */
     private fun CoroutineScope.prefetchList(
         key: List<Any?>,
         held: ListEntry?,
         fetch: suspend Server.(ApiClient) -> List<BaseItemDto>,
-    ): Deferred<ListAnswer?> {
+    ): Deferred<Result<ListAnswer>> {
         val changes = App.localChangesCount
-        val answer = async(start = CoroutineStart.LAZY) { catching { App.server.answer(held, fetch) }.getOrNull() }
+        val answer = async(start = CoroutineStart.LAZY) { catching { App.server.answer(held, fetch) } }
         // With progress still to push, the answer is one from before the push, which a screen must not show as fresh.
         if (!App.server.hasPendingWork()) {
             val prefetch = ListPrefetch(changes, answer)
@@ -305,9 +309,10 @@ object AppCache {
 
     /**
      * The answer of the prefetch now asking for this list, if there is one and no play state changed here since it
-     * started. Null also when that prefetch fails or is cancelled: the caller then asks for itself.
+     * started. Null also when that prefetch is cancelled: the caller then asks for itself. It doesn't after a failure:
+     * with the server unreachable, the user would wait for a second timeout before seeing why.
      */
-    suspend fun joinPrefetch(key: List<Any?>): ListAnswer? {
+    suspend fun joinPrefetch(key: List<Any?>): Result<ListAnswer>? {
         val prefetch = inFlightLists[key] ?: return null
         if (prefetch.localChangesAtStart != App.localChangesCount || App.server.hasPendingWork()) return null
         return try {
@@ -315,6 +320,35 @@ object AppCache {
         } catch (_: CancellationException) {
             currentCoroutineContext().ensureActive()
             null
+        }
+    }
+
+    /**
+     * Asks for the whole list of a library that has no copy here, or takes over the running request for it.
+     * The request runs on when its screen is left or refreshed: on a slow link, a user going in and out of films would
+     * otherwise start it again each time and never get the list. Only one runs: another library's first list stops it.
+     */
+    fun fetchFirstList(key: List<Any?>, localChanges: Int, fetch: suspend Server.(ApiClient) -> List<BaseItemDto>): FirstList {
+        val gen = generation.get()
+        synchronized(lock) {
+            val running = firstList
+            if (running != null && running.key == key) return running
+            running?.answer?.cancel()
+            val answer = App.platform.scope.async(Dispatchers.IO) {
+                val fetched = App.server.answer(null, fetch)
+                // The account may have changed since the screen made [key], also just before this request.
+                val sameAccount = synchronized(lock) {
+                    val same = generation.get() == gen && key.take(2) == listKey()
+                    if (same) putList(key, fetched.items, fromNetwork = true, localChanges = localChanges, digest = fetched.digest)
+                    same
+                }
+                if (sameAccount) ListSnapshots.write(key, fetched)
+                fetched
+            }
+            val started = FirstList(key, localChanges, answer)
+            firstList = started
+            answer.invokeOnCompletion { synchronized(lock) { if (firstList === started) firstList = null } }
+            return started
         }
     }
 
@@ -372,10 +406,11 @@ object AppCache {
                 val sort = App.prefs.librarySort(id)
                 val unplayed = App.prefs.libraryUnplayed(id)
                 val cacheKey = listOf(base, user, id, sort, unplayed, "")
+                synchronized(lock) { firstList }?.takeIf { it.key == cacheKey }?.answer?.join()
                 val existing = getList(cacheKey)
                 if (existing != null && isListFresh(existing, maxAgeMs = 30_000L)) continue
                 val changes = App.localChangesCount
-                val answer = prefetchList(cacheKey, existing) { api -> items(id, sort, unplayed, "", api) }.await()
+                val answer = prefetchList(cacheKey, existing) { api -> items(id, sort, unplayed, "", api) }.await().getOrNull()
                     ?: return@launchSpeculative
                 if (generation.get() != gen) return@launchSpeculative
                 val list = answer.items
@@ -416,8 +451,8 @@ object AppCache {
             val changes = App.localChangesCount
             val sJob = if (fetchSeasons) prefetchList(seasonsKey, seasonsCached) { api -> seasons(seriesId, api) } else null
             val eJob = if (fetchEpisodes) prefetchList(episodesKey, episodesCached) { api -> episodes(seriesId, api = api) } else null
-            val s = sJob?.await()
-            val e = eJob?.await()
+            val s = sJob?.await()?.getOrNull()
+            val e = eJob?.await()?.getOrNull()
             if (generation.get() != gen) return@launchSpeculative
             if (s != null) {
                 putList(seasonsKey, s.items, fromNetwork = true, localChanges = changes, digest = s.digest)
@@ -476,6 +511,8 @@ object AppCache {
             lists.clear()
             items.clear()
             segments.clear()
+            firstList?.answer?.cancel()
+            firstList = null
         }
         inFlightItems.values.forEach { it.cancel() }
         inFlightItems.clear()

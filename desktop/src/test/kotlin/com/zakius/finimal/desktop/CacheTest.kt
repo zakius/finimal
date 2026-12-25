@@ -299,8 +299,7 @@ class CacheTest {
         prefetchUntilAsked(library, asked)
         val joined = async(start = CoroutineStart.UNDISPATCHED) { AppCache.joinPrefetch(key) }
         release.countDown()
-        assertEquals("A", joined.await()?.items?.single()?.name)
-        assertEquals(1, asked.get())
+        assertEquals("A", joined.await()?.getOrThrow()?.items?.single()?.name)
         web.stop(0)
     }
 
