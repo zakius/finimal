@@ -384,15 +384,21 @@ class CacheTest {
         web.stop(0)
     }
 
-    @Test fun aPrefetchFromBeforePendingProgressIsPushedIsNotTakenOver() = runBlocking {
+    @Test fun aSeriesPrefetchFromBeforeALocalChangeIsNotKept() = runBlocking {
         val (web, release, asked) = slowServer()
-        val library = UUID.randomUUID().toString()
-        val state = PlayState(5, played = false, lastPlayedMs = 1)
-        App.pending.put("item", state)
-        prefetchUntilAsked(library, asked)
-        App.pending.confirm("item", state)
-        assertNull(AppCache.joinPrefetch(AppCache.listKey(library, Sort.NAME, false, "")))
-        release.countDown()
+        for (changed in listOf(true, false)) {
+            val series = UUID.randomUUID().toString()
+            val before = asked.get()
+            AppCache.prefetchSeries(series)
+            withTimeout(10_000) { while (asked.get() < before + 2) delay(5) }
+            if (changed) App.bumpLocalChanges()
+            release.countDown()
+            withTimeout(10_000) { appScope.coroutineContext.job.children.forEach { it.join() } }
+            for (key in listOf(AppCache.listKey(series), AppCache.listKey(series, "episodes"))) {
+                assertEquals(if (changed) null else "A", AppCache.getList(key)?.items?.single()?.name)
+                assertEquals(if (changed) null else "A", ListSnapshots.read(key)?.items?.single()?.name)
+            }
+        }
         web.stop(0)
     }
 

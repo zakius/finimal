@@ -289,20 +289,21 @@ object AppCache {
         return active.await()
     }
 
-    /** Asks the server for a list ahead of its screen, which can take the answer over with [joinPrefetch]. */
+    /**
+     * Asks the server for a list ahead of its screen, which can take the answer over with [joinPrefetch]. Only with no
+     * progress to push: the answer would lack it. If a play state changes here while it loads ([changes] is the count
+     * from before), don't store the answer: the screen's own list from after the push may already be there.
+     */
     private fun CoroutineScope.prefetchList(
         key: List<Any?>,
         held: ListEntry?,
+        changes: Int,
         fetch: suspend Server.(ApiClient) -> List<BaseItemDto>,
     ): Deferred<Result<ListAnswer>> {
-        val changes = App.localChangesCount
         val answer = async(start = CoroutineStart.LAZY) { catching { App.server.answer(held, fetch) } }
-        // With progress still to push, the answer is one from before the push, which a screen must not show as fresh.
-        if (!App.server.hasPendingWork()) {
-            val prefetch = ListPrefetch(changes, answer)
-            inFlightLists[key] = prefetch
-            answer.invokeOnCompletion { inFlightLists.remove(key, prefetch) }
-        }
+        val prefetch = ListPrefetch(changes, answer)
+        inFlightLists[key] = prefetch
+        answer.invokeOnCompletion { inFlightLists.remove(key, prefetch) }
         answer.start()
         return answer
     }
@@ -410,9 +411,10 @@ object AppCache {
                 val existing = getList(cacheKey)
                 if (existing != null && isListFresh(existing, maxAgeMs = 30_000L)) continue
                 val changes = App.localChangesCount
-                val answer = prefetchList(cacheKey, existing) { api -> items(id, sort, unplayed, "", api) }.await().getOrNull()
+                if (App.server.hasPendingWork()) return@launchSpeculative
+                val answer = prefetchList(cacheKey, existing, changes) { api -> items(id, sort, unplayed, "", api) }.await().getOrNull()
                     ?: return@launchSpeculative
-                if (generation.get() != gen) return@launchSpeculative
+                if (generation.get() != gen || App.localChangesCount != changes) return@launchSpeculative
                 val list = answer.items
                 putList(cacheKey, list, fromNetwork = true, localChanges = changes, digest = answer.digest)
                 ListSnapshots.write(cacheKey, answer)
@@ -449,11 +451,12 @@ object AppCache {
             val fetchEpisodes = episodesCached == null || !isListFresh(episodesCached, maxAgeMs = 30_000L)
             if (!fetchSeasons && !fetchEpisodes) return@launchSpeculative
             val changes = App.localChangesCount
-            val sJob = if (fetchSeasons) prefetchList(seasonsKey, seasonsCached) { api -> seasons(seriesId, api) } else null
-            val eJob = if (fetchEpisodes) prefetchList(episodesKey, episodesCached) { api -> episodes(seriesId, api = api) } else null
+            if (App.server.hasPendingWork()) return@launchSpeculative
+            val sJob = if (fetchSeasons) prefetchList(seasonsKey, seasonsCached, changes) { api -> seasons(seriesId, api) } else null
+            val eJob = if (fetchEpisodes) prefetchList(episodesKey, episodesCached, changes) { api -> episodes(seriesId, api = api) } else null
             val s = sJob?.await()?.getOrNull()
             val e = eJob?.await()?.getOrNull()
-            if (generation.get() != gen) return@launchSpeculative
+            if (generation.get() != gen || App.localChangesCount != changes) return@launchSpeculative
             if (s != null) {
                 putList(seasonsKey, s.items, fromNetwork = true, localChanges = changes, digest = s.digest)
                 ListSnapshots.write(seasonsKey, s)

@@ -363,6 +363,7 @@ fun keepUnchanged(shown: List<BaseItemDto>?, fetched: List<BaseItemDto>): List<B
 /**
  * [firstPage] asks for the first [FIRST_PAGE] items, to show while a list with no copy here loads. They are never cached.
  * With it, the first load of the whole list also outlives this screen ([AppCache.fetchFirstList]).
+ * [besidePush] asks for the same during a long push ([flushShowing]). Without it, the whole list is asked for then.
  */
 @Composable
 private fun loadFresh(
@@ -370,7 +371,8 @@ private fun loadFresh(
     refresh: Int,
     persist: Boolean = true,
     fallback: (() -> List<BaseItemDto>?)? = null,
-    firstPage: (suspend Server.() -> List<BaseItemDto>)? = null,
+    firstPage: (suspend Server.(ApiClient) -> List<BaseItemDto>)? = null,
+    besidePush: (suspend Server.(ApiClient) -> List<BaseItemDto>)? = null,
     block: suspend Server.(ApiClient) -> List<BaseItemDto>,
 ): Load {
     val k = keys.toList()
@@ -426,11 +428,19 @@ private fun loadFresh(
                     return@coroutineScope
                 }
                 val changesBefore = App.localChangesCount
-                val pushed = App.server.flush()
                 val first = firstPage != null && last?.first != k
-                val early = if (firstPage != null && first && (pushed == null || !unreachable(pushed))) {
+                var shownBesidePush = false
+                val pushed = if (last?.first == k || page?.first == k) {
+                    App.server.flush()
+                } else {
+                    flushShowing(besidePush ?: block) { list ->
+                        page = Pair(k, list)
+                        shownBesidePush = true
+                    }
+                }
+                val early = if (firstPage != null && first && !shownBesidePush && (pushed == null || !unreachable(pushed))) {
                     launch {
-                        val items = catching { firstPage(App.server) }.getOrNull()
+                        val items = catching { App.server.answer(null, firstPage).items }.getOrNull()
                         // Asked for again on every return and Retry: a film watched meanwhile shows its progress.
                         if (!items.isNullOrEmpty()) page = Pair(k, keepUnchanged(page?.takeIf { it.first == k }?.second, items))
                     }
@@ -485,7 +495,7 @@ private fun loadFresh(
         }
     }
     val early = page?.second
-    val partial = last?.first != k && early != null && early.size >= FIRST_PAGE && syncResult?.getOrNull() === early
+    val partial = besidePush != null && last?.first != k && early != null && early.size >= FIRST_PAGE && syncResult?.getOrNull() === early
     return Load(syncResult, refreshError, partial)
 }
 
@@ -1013,6 +1023,7 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
         searchFocusTrigger++
     }
     val libraryId = screen.id
+    val page: suspend Server.(ApiClient) -> List<BaseItemDto> = { api -> items(libraryId, sort, unplayed, query, api, limit = FIRST_PAGE) }
     val items = if (searchOnly && query.isBlank()) {
         Load(Result.success(emptyList()), null)
     } else {
@@ -1028,11 +1039,8 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
             } else {
                 null
             },
-            firstPage = if (query.isBlank()) {
-                { items(libraryId, sort, unplayed, query, limit = FIRST_PAGE) }
-            } else {
-                null
-            },
+            firstPage = if (query.isBlank()) page else null,
+            besidePush = page,
         ) { api -> items(libraryId, sort, unplayed, query, api) }
     }
     val previewing = libraryId != null && search.isNotBlank() && search != query
