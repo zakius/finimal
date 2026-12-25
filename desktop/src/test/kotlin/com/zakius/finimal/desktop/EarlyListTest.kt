@@ -228,6 +228,8 @@ class EarlyListTest {
         secondList.countDown()
         waitFor("the final list", always = { played(it) >= shownPlayed }) { cached?.fromNetwork == true }
         assertEquals(true, cached?.items?.all { it.userData?.played == true })
+        waitFor("the final list on disk") { saved != null }
+        assertEquals(cached?.items, saved?.items)
         assertEquals(2, lists.get())
     }
 
@@ -262,11 +264,16 @@ class EarlyListTest {
         assertEquals(listOf(local, list[1].userData.toPlayState(), local, list[3].userData.toPlayState()), laid.map { it.userData.toPlayState() })
     }
 
-    @Test fun aShortQueueOrNoneCostsNoExtraRequest() {
-        secondList.countDown()
+    @Test fun anEmptyQueueCostsNoExtraRequest() {
+        open(pending = 0)
+        waitFor("the list") { cached?.fromNetwork == true }
+        repeat(50) { texts() }
+        assertEquals(1, lists.get())
+    }
+
+    @Test fun aShortQueueCostsNoExtraRequest() {
         open(pending = 3)
-        texts()
-        waitFor("the push") { App.pending.all().size == 3 }
+        waitFor("the push") { pushes.get() > 0 }
         repeat(50) { texts(); Thread.sleep(5) }
         assertEquals(0, lists.get(), "the list waits for the push")
         push.countDown()

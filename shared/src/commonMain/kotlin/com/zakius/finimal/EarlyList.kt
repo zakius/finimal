@@ -24,8 +24,9 @@ private const val LONG_QUEUE = 20
 suspend fun CoroutineScope.flushShowing(fetch: suspend Server.(ApiClient) -> List<BaseItemDto>, show: (List<BaseItemDto>) -> Unit): Throwable? {
     val server = App.server
     if (!server.hasPendingWork()) return null
-    // Read before the fetch, so it holds every state the answer may lack. On App.disk, after the stop of a player just left.
-    val store = App.pending
+    // Read before the fetch, so it holds every state the answer may lack. On App.disk, after the stop of a player just left,
+    // and because the first use of App.pending reads its file.
+    val store = withContext(App.disk) { App.pending }
     val pending = withContext(App.disk) { store.all() }
     if (pending.size < LONG_QUEUE) return server.flush()
     val early = launch {
