@@ -48,7 +48,9 @@ class ForgottenConnections(
      */
     private fun dropIdle() {
         val closers = List(pool.idleConnectionCount()) { thread(isDaemon = true, name = "drop idle connections") { pool.evictAll() } }
-        // One round only: other calls may keep leaving healthy connections idle, so the count need not reach zero.
+        // One round, with a limit: other calls may keep leaving healthy connections idle, so the count need not reach zero.
+        // A dead one is left only if the threads get no CPU for that long. The call may then wait for its timeout, as it
+        // would without this.
         val until = System.nanoTime() + DROP_WAIT_NANOS
         while (pool.idleConnectionCount() > 0 && closers.any { it.isAlive } && System.nanoTime() < until) LockSupport.parkNanos(100_000)
     }
