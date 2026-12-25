@@ -48,7 +48,10 @@ class FlushTest {
                 answer.await(20, TimeUnit.SECONDS)
             }
             // A failed request ends a flush and keeps its entries. Hanging up is an unreachable server to the app.
-            if (!hangUp) exchange.sendResponseHeaders(500, -1)
+            if (!hangUp) {
+                exchange.sendResponseHeaders(500, 5)
+                exchange.responseBody.write("error".toByteArray())
+            }
             exchange.close()
         }
         start()
@@ -179,6 +182,25 @@ class FlushTest {
             running.await()
             retry.await()
             assertEquals(2, asks.size, "the retry asked the server instead of taking the old network's failure")
+        } finally {
+            dir.deleteRecursively()
+        }
+        Unit
+    }
+
+    @Test fun anErrorFromTheServerLeavesNoConnectionInUse() = runBlocking {
+        val dir = Files.createTempDirectory("flush-test").toFile()
+        usePlatform(dir)
+        answer.countDown()
+        val pool = App.http.connectionPool
+        fun inUse() = pool.connectionCount() - pool.idleConnectionCount()
+        try {
+            val server = Server()
+            App.pending.put(UUID.randomUUID().toString(), PlayState(5, played = false, lastPlayedMs = 1))
+            val before = inUse()
+            server.flush()
+            assertEquals(1, asks.size)
+            assertTrue(inUse() <= before, "the failed request still holds its connection")
         } finally {
             dir.deleteRecursively()
         }
