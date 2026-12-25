@@ -253,6 +253,19 @@ class FirstPageTest {
         assertNull(cached())
     }
 
+    @Test fun aLongQueueIsPushedBesideThePage() {
+        App.pending.putAll(List(25) { UUID.randomUUID().toString() }.associateWith { PlayState(5, played = false, lastPlayedMs = 1) })
+        open()
+        page.release()
+        waitUntil("first page") { "Film 1000" in filmsShown() }
+        assertEquals(1, whole.asked.count, "the whole list waits for the push")
+        assertNull(cached(), "a page is not the list")
+        playStates.release()
+        whole.release()
+        waitUntil("whole list") { cached() != null }
+        assertEquals(films, cached()!!.items)
+    }
+
     @Test fun nothingIsAskedForBeforePendingProgressIsPushed() {
         App.pending.put(UUID.randomUUID().toString(), PlayState(5, played = false, lastPlayedMs = 1))
         open()
