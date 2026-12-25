@@ -240,8 +240,8 @@ fun PlayerScreen(itemId: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
         val fetch = process.async {
             catching {
                 val pending = withContext(App.disk) { App.pending.get(itemId) != null }
-                if (!pending) process.launch { server.flush() }
-                AppCache.fetchOrJoinItem(itemId, flushFirst = pending)
+                process.launch { server.flush() }
+                AppCache.fetchOrJoinItem(itemId, unsynced = pending)
             }
         }
         val fetched = if (complete) withTimeoutOrNull(2_000) { fetch.await() } else fetch.await()

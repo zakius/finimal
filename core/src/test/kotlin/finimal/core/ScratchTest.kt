@@ -213,7 +213,8 @@ class ScratchTest {
         dropAfter = 3L * chunk + 100
         entry().download()
         assertTrue(starts.size >= 2, "starts $starts")
-        assertEquals(3L * chunk, starts[1])
+        // The bytes after chunk 2 may or may not have reached the part before the drop.
+        assertEquals(3L, starts[1] / chunk)
         reopen()
         entry()
         get().use { r -> assertContentEquals(content, r.body.bytes()) }
@@ -226,7 +227,8 @@ class ScratchTest {
         val began = System.currentTimeMillis()
         entry().download()
         val took = System.currentTimeMillis() - began
-        assertEquals(listOf(0L, 4L, 9L, 14L), starts.map { it / chunk })
+        // How far each connection gets depends on when its last bytes reached the part.
+        assertEquals(4, starts.size, "starts $starts")
         assertEquals(starts.toList(), starts.sorted())
         // Three drops: waits of 1 s each, not 1, 2 and 4 s.
         assertTrue(took < 5_500, "took $took ms")
@@ -432,6 +434,64 @@ class ScratchTest {
         val began = System.currentTimeMillis()
         get().use { r -> assertEquals(504, r.code) }
         assertTrue(System.currentTimeMillis() - began < 3_000)
+    }
+
+    private fun awaitTrue(what: String, check: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 3_000
+        while (!check()) {
+            assertTrue(System.currentTimeMillis() < deadline, "not within 3 s: $what")
+            Thread.sleep(5)
+        }
+    }
+
+    @Test fun aSeekDoesNotWaitForAnAnswerNobodyWantsAnyMore() {
+        hang = true
+        val e = entry()
+        e.demand(0, Long.MAX_VALUE, Scratch.Priority.BUFFER).use {
+            awaitTrue("the buffer's request") { starts.isNotEmpty() }
+            hang = false
+            e.demand(8L * chunk, chunk.toLong(), Scratch.Priority.READ).use {
+                val buf = ByteArray(1000)
+                assertEquals(buf.size, e.read(8L * chunk, buf, 0, buf.size, 3_000))
+                assertContentEquals(slice(8 * chunk, 8 * chunk + 1000), buf)
+            }
+        }
+    }
+
+    @Test fun aRequestSurvivesAMomentWithoutDemand() {
+        hang = true
+        val e = entry()
+        e.demand(0, chunk.toLong(), Scratch.Priority.READ).use { awaitTrue("the first request") { starts.isNotEmpty() } }
+        e.demand(0, chunk.toLong(), Scratch.Priority.READ).use {
+            Thread.sleep(300)
+            assertEquals(1, starts.size)
+        }
+    }
+
+    @Test fun askingForTheSameChunkAgainContinuesItsFetch() {
+        bytesPerSecond = 16 * 1024 // The chunk takes 4 s.
+        entry()
+        val address = java.net.URI(server.url("k"))
+        repeat(4) {
+            java.net.Socket("127.0.0.1", address.port).use { player ->
+                player.getOutputStream().write("GET ${address.path} HTTP/1.1\r\n\r\n".toByteArray())
+                assertEquals(4096, player.getInputStream().readNBytes(4096).size)
+            }
+            Thread.sleep(20)
+        }
+        assertEquals(listOf(0L), starts.toList())
+    }
+
+    @Test fun aPlayerHangingUpWhileItWaitsDropsItsDemand() {
+        hang = true
+        val e = entry()
+        java.net.Socket("127.0.0.1", java.net.URI(server.url("k")).port).use { player ->
+            val path = java.net.URI(server.url("k")).path
+            player.getOutputStream().write("GET $path HTTP/1.1\r\n\r\n".toByteArray())
+            awaitTrue("the player's request") { starts.isNotEmpty() }
+            assertTrue(e.inUse())
+        }
+        awaitTrue("the demand is dropped") { !e.inUse() }
     }
 
     @Test fun unreachableServerFailsFastAndRecovers() {
