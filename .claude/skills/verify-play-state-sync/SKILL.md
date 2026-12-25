@@ -79,23 +79,23 @@ The content the model was last confirmed against is in `covered.sha256` (written
 | --- | --- |
 | `pending`, `Confirm` | `core/src/main/kotlin/finimal/core/PendingStore.kt`: `put`, `putAll`, `get`, `all`, `confirm` and `confirmAll` (lines 61, 80: remove only if still equal). `get` reads the map as last saved without the lock, so a change happens for it when its save ends |
 | `ShouldPush` | `core/src/main/kotlin/finimal/core/PlayState.kt`: `shouldPush` (lines 52-56) |
-| `Record`, `EditStamp`, `EditRecord` | `shared/src/commonMain/kotlin/com/zakius/finimal/Server.kt`: `recordOnDisk` (532), `record` (549), `recordAll` (562), `startOver` (591), `setPlayed` (606), `owner` (105), `now` (130) |
-| `ReportStamp`, `ReportRecord`, `ReportCheck`, `ReportSend`, `ReportConfirm`, `ReportRedate` | `Server.kt`: `reportProgress` (440-453), `report` (455-476), `reportStop` (478-520), `confirm` (597), `itemLock` (132-133); `PendingStore.kt`: `replace` (69-73) |
-| `StartOwner`, `StartSend`, `StartArrive`, `StartRedate` | `Server.kt`: `reportStart` (423-437) |
-| `IdleStop` | `Server.kt`: `reportStop` with `idle` (492-496, its failed stop at 508-511); `PlayState.kt`: `idleStop` (62-65) |
-| `FlushSnapshot`, `FlushFetch`, `FlushCheck`, `FlushSend`, `FlushConfirm` | `Server.kt`: `flush` (638-664: the `hasPendingWork` fast path and `recordVersion` coalescing), `runFlush` (671-674), `flushUnlessUnreachable` (677-693) and its `pushAll` (695-764), `userData` (325), the `flushing` Mutex (766) |
-| `PlayRead`, `PlayFetch`, `PlayPick` | `Server.kt`: `newestUserData` (304-319), called by `item` with `unsynced` |
+| `Record`, `EditStamp`, `EditRecord` | `shared/src/commonMain/kotlin/com/zakius/finimal/Server.kt`: `recordOnDisk` (536), `record` (553), `recordAll` (566), `startOver` (595), `setPlayed` (610), `owner` (105), `now` (130) |
+| `ReportStamp`, `ReportRecord`, `ReportCheck`, `ReportSend`, `ReportConfirm`, `ReportRedate` | `Server.kt`: `reportProgress` (444-457), `report` (459-480), `reportStop` (482-524), `confirm` (601), `itemLock` (132-133); `PendingStore.kt`: `replace` (69-73) |
+| `StartOwner`, `StartSend`, `StartArrive`, `StartRedate` | `Server.kt`: `reportStart` (427-441) |
+| `IdleStop` | `Server.kt`: `reportStop` with `idle` (496-500, its failed stop at 512-515); `PlayState.kt`: `idleStop` (62-65) |
+| `FlushSnapshot`, `FlushFetch`, `FlushCheck`, `FlushSend`, `FlushConfirm` | `Server.kt`: `flush` (642-668: the `hasPendingWork` fast path and `recordVersion` coalescing), `runFlush` (675-678), `flushUnlessUnreachable` (681-697) and its `pushAll` (699-768), `userData` (329), the `flushing` Mutex (770) |
+| `PlayRead`, `PlayFetch`, `PlayPick` | `Server.kt`: `newestUserData` (308-323), called by `item` with `unsynced` |
 | `Switch`, `cur` | `Server.kt`: `switchTo` (184-193), `login` and `logout` (under `synchronized(App)`); `shared/src/commonMain/kotlin/com/zakius/finimal/Platform.kt`: `App.pending` (142-161), `pendingLoadedEmpty` (164), `App.disk` (180) |
-| `StampOnDisk` | `record` and `recordAll` (553, 566) build the state inside their `App.disk` task, and `reportStop` (499-500) reads `now()` in its own, so a change recorded later always has the later date. FALSE: `reportProgress`, `startOver` and `setPlayed` read `now()` before the hop. |
-| `RedateNewer` | `dateAgain` (469-476), called by `report` (464): once the request returns, still under `itemLock`, a change recorded since the check is dated `now() + CLOCK_NOISE_MS` on `App.disk`. FALSE: it keeps its date, older than the report's arrival date. |
-| `RedateAtStart` | `dateAgain`, called by `reportStart` (435) once the request succeeded: the pending change gets a date later than the arrival. FALSE: it keeps its date. |
+| `StampOnDisk` | `record` and `recordAll` (557, 570) build the state inside their `App.disk` task, and `reportStop` (503-504) reads `now()` in its own, so a change recorded later always has the later date. FALSE: `reportProgress`, `startOver` and `setPlayed` read `now()` before the hop. |
+| `RedateNewer` | `dateAgain` (473-480), called by `report` (468): once the request returns, still under `itemLock`, a change recorded since the check is dated `now() + CLOCK_NOISE_MS` on `App.disk`. FALSE: it keeps its date, older than the report's arrival date. |
+| `RedateAtStart` | `dateAgain`, called by `reportStart` (439) once the request succeeded: the pending change gets a date later than the arrival. FALSE: it keeps its date. |
 | `UsesOwner` | `Owner` (`Server.kt` 101) in every report, flush and confirm (7639821). FALSE: `api`, `userId` and `App.pending` as they are at each step. |
-| `ReportRecheck` | `owner.pending.get(id) != state` in `report` (462) (7639821) |
-| `PlayLock` | `newestUserData` reads and compares under `itemLock(id)` (306). FALSE: it may run while a report is out. |
-| `FlushRecheck` | `owner.pending.get(id) == local` in `pushAll` (720) (7639821) |
-| `FlushLock` | the flush's push under `itemLock(id)` (718), `reports` at 7639821, per item since 7cbbb32 |
+| `ReportRecheck` | `owner.pending.get(id) != state` in `report` (466) (7639821) |
+| `PlayLock` | `newestUserData` reads and compares under `itemLock(id)` (310). FALSE: it may run while a report is out. |
+| `FlushRecheck` | `owner.pending.get(id) == local` in `pushAll` (724) (7639821) |
+| `FlushLock` | the flush's push under `itemLock(id)` (722), `reports` at 7639821, per item since 7cbbb32 |
 
-The server dates a progress or stop report on arrival (the comment at `Server.kt` 457), and the model gives each stored report a new date. Checked against Jellyfin 12.4.0 on the local test server: a progress report and a stop report each set LastPlayedDate to the time they arrived, replacing a date set before. A flush's push keeps the local LastPlayedDate. A start report sets LastPlayedDate to its arrival and keeps the position when the item is unplayed; a played item keeps its date. The model dates the item every time.
+The server dates a progress or stop report on arrival (the comment at `Server.kt` 461), and the model gives each stored report a new date. Checked against Jellyfin 12.4.0 on the local test server: a progress report and a stop report each set LastPlayedDate to the time they arrived, replacing a date set before. A flush's push keeps the local LastPlayedDate. A start report sets LastPlayedDate to its arrival and keeps the position when the item is unplayed; a played item keeps its date. The model dates the item every time.
 
 Callers of `flush` that make it run at any time (not modeled one by one; the model lets a flush start whenever an entry is pending): list loads in `Screens.kt` (`loadFresh`), "Sync now", `setPlayed`, the players on open (`app/.../Player.kt`, `desktop/.../Player.kt`), Android `Housekeeping` in `app/.../Media.kt` and `FastStart.kt`, and the desktop's `scheduleHousekeeping`.
 

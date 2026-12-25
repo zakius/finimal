@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -186,6 +187,29 @@ class CacheTest {
         assertNull(ListSnapshots.read(key))
         files.single().writeText(ApiSerializer.json.encodeToString(items))
         assertEquals(items, ListSnapshots.read(key)?.items, "a list saved by 0.10.26")
+    }
+
+    @Test fun onlyASearchNamesALimit() = runBlocking {
+        useTempPlatform()
+        val queries = ArrayList<String>()
+        val web = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        web.createContext("/") { exchange ->
+            queries += exchange.requestURI.query
+            val bytes = """{"Items":[],"TotalRecordCount":0,"StartIndex":0}""".toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { out -> out.write(bytes) }
+        }
+        web.start()
+        App.prefs.login("http://127.0.0.1:${web.address.port}", "token", UUID.randomUUID().toString(), "Viewer")
+        val server = Server()
+        server.items(null, Sort.NAME, false, "amber")
+        server.items(UUID.randomUUID().toString(), Sort.NAME, false, "amber")
+        server.items(UUID.randomUUID().toString(), Sort.NAME, false, "")
+        web.stop(0)
+        // Without one, Jellyfin sends 100 results and leaves the rest out.
+        assertTrue("limit=300" in queries[0], queries[0])
+        assertTrue("limit=1000" in queries[1], queries[1])
+        assertFalse("limit=" in queries[2], queries[2])
     }
 
     @Test fun anUnchangedAnswerKeepsTheHeldListAndIsNotDecoded() = runBlocking {
