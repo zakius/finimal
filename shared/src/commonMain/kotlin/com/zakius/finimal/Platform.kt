@@ -11,6 +11,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -54,8 +55,13 @@ interface Platform {
     val isMetered: Boolean get() = false
     /** The network requests go out on, to compare with a later one. Null when offline, and where it isn't known. */
     val network: Any? get() = null
-    /** Pre-warms Coil image requests at original size. With [diskOnly], only decodes already-cached disk entries. */
-    fun prefetchImages(urls: List<String>, diskOnly: Boolean) {}
+    /** Pre-warms a Coil image request at original size. With [diskOnly], only decodes already-cached disk entries. */
+    suspend fun prefetchImage(url: String, diskOnly: Boolean) {}
+    /** [prefetchImage] for each of [urls], in the background. */
+    fun prefetchImages(urls: List<String>, diskOnly: Boolean) {
+        // Not Coil's enqueue(), which starts every request on the UI thread.
+        for (url in urls) scope.launch(Dispatchers.Default) { prefetchImage(url, diskOnly) }
+    }
     suspend fun prefetchSubtitles(item: BaseItemDto) {}
 }
 
