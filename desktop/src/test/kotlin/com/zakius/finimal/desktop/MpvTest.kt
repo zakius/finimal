@@ -181,6 +181,27 @@ class MpvTest {
         }
     }
 
+    @Test fun quickSkipsAddUp() {
+        val clip = File.createTempFile("late-seeks", ".ts")
+        javaClass.getResourceAsStream("/late-seeks.ts")!!.use { input -> clip.outputStream().use { input.copyTo(it) } }
+        val mpv = Mpv(mapOf("ao" to "null", "pause" to "yes"))
+        try {
+            mpv.resize(64, 48)
+            mpv.searchFromEarlier()
+            mpv.load(clip.path, 2.0)
+            waitFor(what = "the start") { mpv.playbackStart != null }
+            repeat(4) { mpv.seek(mpv.skipOrigin() + 5) }
+            mpv.seek(mpv.skipOrigin() - 5)
+            waitFor(what = "the last seek") { !mpv.buffering && kotlin.math.abs(mpv.position - 17.0) < 0.3 }
+            mpv.play()
+            waitFor(what = "skips to count from playback again") { mpv.skipOrigin() > 18.0 }
+            assertEquals(mpv.position, mpv.skipOrigin(), 0.5)
+        } finally {
+            mpv.close()
+            clip.delete()
+        }
+    }
+
     @Test fun anAudioTrackTheFileLacksIsReplaced() {
         val clip = File.createTempFile("keyframes", ".mkv")
         javaClass.getResourceAsStream("/keyframes.mkv")!!.use { input -> clip.outputStream().use { input.copyTo(it) } }

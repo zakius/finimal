@@ -17,6 +17,7 @@ import com.sun.jna.ptr.PointerByReference
 import finimal.core.MAX_EARLY_START_MS
 import finimal.core.catching
 import java.lang.ref.Reference
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -114,6 +115,7 @@ private const val RENDER_PARAM_SW_STRIDE = 19
 private const val RENDER_PARAM_SW_POINTER = 20
 private const val RENDER_UPDATE_FRAME = 1L
 private const val MIN_SUBTITLED_HEIGHT = 1080
+private const val SEEK_NOTICE_MS = 500L
 
 /**
  * The size mpv renders at for a canvas. It has the canvas's shape, so mpv letterboxes the video and places subtitles in
@@ -171,6 +173,10 @@ class Mpv(options: Map<String, String>) {
     /** Bumped when the track list changes, so menus re-read [tracks]. */
     var tracksChanged by mutableIntStateOf(0); private set
     var frame by mutableStateOf<ImageBitmap?>(null); private set
+
+    private class Seek(val target: Double, val askedAt: Long)
+
+    private val lastSeek = AtomicReference<Seek?>()
 
     /** Runs on the event thread once a file is loaded, to add external subtitles and pick tracks. */
     var onLoaded: () -> Unit = {}
@@ -239,7 +245,7 @@ class Mpv(options: Map<String, String>) {
         return seconds < wanted - MAX_EARLY_START_MS / 1000.0
     }
 
-    private var seekingNow = false
+    @Volatile private var seekingNow = false
     private var cacheWait = false
     private var coreIdle = true
 
@@ -247,6 +253,9 @@ class Mpv(options: Map<String, String>) {
         while (true) {
             val e = lib.mpv_wait_event(ctx, -1.0)
             if (closed) return
+            // Forget the target once its seek is done, or a later wait for data would bring it back.
+            val asked = lastSeek.get()
+            if (asked != null && !running(asked)) lastSeek.compareAndSet(asked, null)
             when (e.getInt(0)) {
                 EVENT_SHUTDOWN -> return
                 EVENT_FILE_LOADED -> {
@@ -422,6 +431,7 @@ class Mpv(options: Map<String, String>) {
     fun load(url: String, startSeconds: Double, atKeyframe: Boolean = false) {
         error = null
         loaded = false
+        lastSeek.set(null)
         playbackStart = null
         keyframeStart = if (atKeyframe) startSeconds else null
         startCorrected = false
@@ -448,7 +458,20 @@ class Mpv(options: Map<String, String>) {
     }
     fun seek(seconds: Double, exact: Boolean = true) {
         keyframeStart = null
+        lastSeek.set(Seek(seconds, System.nanoTime()))
         command("seek", "$seconds", if (exact) "absolute+exact" else "absolute+keyframes")
+    }
+
+    /** mpv tells late that a seek began, and the end of the seek before it can arrive after this one was asked for. */
+    private fun running(seek: Seek) = seekingNow || System.nanoTime() - seek.askedAt < SEEK_NOTICE_MS * 1_000_000
+
+    /**
+     * Where a skip counts from: the target of a seek that is still running, else [position]. During a seek [position] can
+     * still be that of the seek before it, so quick skips counted from there would lose steps.
+     */
+    fun skipOrigin(): Double {
+        val seek = lastSeek.get()
+        return if (seek != null && running(seek)) seek.target else position
     }
 
     /**

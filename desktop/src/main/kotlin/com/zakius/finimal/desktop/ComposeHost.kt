@@ -28,7 +28,6 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
-import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -39,6 +38,7 @@ import com.zakius.finimal.Screen
 import com.zakius.finimal.Theme
 import com.zakius.finimal.Toasts
 import com.zakius.finimal.WarmUpScreen
+import com.zakius.finimal.imageFetcher
 import finimal.core.catching
 import java.awt.CardLayout
 import java.io.File
@@ -48,7 +48,6 @@ import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import okhttp3.Dispatcher
 import okio.Path.Companion.toOkioPath
 import org.jetbrains.skia.FontMgr
 import org.jetbrains.skiko.Library as SkikoLibrary
@@ -180,10 +179,9 @@ internal object ComposeHost {
     }
 
     /**
-     * Images get their own higher-concurrency dispatcher, so a screen of posters loads in parallel without queuing behind
-     * or ahead of API calls. Disk cache lives in [App.platform.appCache] so posters survive restarts. The ServiceLoader
-     * scan is off, as on Android, and the one fetcher is added here: in the ProGuard build the scan found a registration
-     * whose class had been stripped, and no image loaded.
+     * Disk cache lives in [App.platform.appCache] so posters survive restarts. The ServiceLoader scan is off, as on
+     * Android, and the one fetcher is added here: in the ProGuard build the scan found a registration whose class had been
+     * stripped, and no image loaded.
      */
     private fun imageLoader(ctx: PlatformContext) = ImageLoader.Builder(ctx)
         .serviceLoaderEnabled(false)
@@ -199,12 +197,7 @@ internal object ComposeHost {
                 .build()
         }
         .components {
-            add(OkHttpNetworkFetcherFactory(callFactory = {
-                App.http.newBuilder().dispatcher(Dispatcher().apply {
-                    maxRequests = 64
-                    maxRequestsPerHost = 16
-                }).build()
-            }))
+            add(imageFetcher())
         }
         .build()
 
