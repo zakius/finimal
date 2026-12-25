@@ -31,13 +31,19 @@ old-filler-truncate    | OldFillerNeverTruncates | DeleteFindsEntry=TRUE        
 old-filler-parts       | OldFillerLeavesParts    | DeleteFindsEntry=TRUE                                                 | pass
 delete-open-evict      | DeleteSparesOpen        | DeleteFindsEntry=TRUE                                                 | pass
 range-ignored          | NoRequestLoop           | NChunks=2 MaxEntries=1 IgnoresRange=TRUE                              | pass
+chunks-not-mixed       | ChunksNotMixed          | DeleteFindsEntry=TRUE ServerChanges=TRUE                              | pass
+chunks-not-mixed-2     | ChunksNotMixed          | NChunks=2 MaxEntries=1 ServerChanges=TRUE                             | pass
+kept-types-2           | TypeOK                  | NChunks=2 MaxEntries=1 ServerChanges=TRUE                             | pass
+kept-keeps-out         | OlderEntryKeepsOut      | DeleteFindsEntry=TRUE ServerChanges=TRUE                              | pass
+kept-refetch           | NoRequestLoop           | NChunks=2 MaxEntries=1 ServerChanges=TRUE                             | pass
 5beae1e-delete-race    | DeleteSparesOpen        | DeleteFindsEntry=TRUE PreFixDeleteUnlocked=TRUE                       | Init Lookup DelLookup DelRelease Demand DelRemove Lookup Demand DelFiles
-5beae1e-busy-loop      | ReadsReturn             | DeleteFindsEntry=TRUE PreFixDeleteUnlocked=TRUE PreFixNoDeadline=TRUE | Init Lookup DelLookup DelRelease Demand DelRemove Lookup DelFiles Demand ReadFind DelLookup Tick ReadRetry DelRefused DelLookup ReadFind->12
-5beae1e-old-filler     | OldFillerLeavesParts    | DeleteFindsEntry=TRUE PreFixNoGoneCheck=TRUE                          | Init Lookup DelLookup Demand Tick ReadFail Pick HeaderArrives StartChunk Close DelRelease DelRemove Lookup Demand BodyFails Pick HeaderArrives StartChunk Finally
-5beae1e-retry-deadline | ReadsReturn             | MaxEntries=1 PreFixNoDeadline=TRUE PreFixDeleteNoRecheck=TRUE         | Init DelLookup Lookup Demand Pick Tick HeaderArrives StartChunk WriteChunk HandOff Store DelRemove DelLookup DelRemove ReadFind ReadRetry DelLookup->13
+5beae1e-busy-loop      | ReadsReturn             | DeleteFindsEntry=TRUE PreFixDeleteUnlocked=TRUE PreFixNoDeadline=TRUE | Init Lookup DelLookup Demand Tick ReadFail Pick Close DelRelease HeaderArrives FillerExit DelRemove Lookup Demand Tick Pick HeaderArrives StartChunk WriteChunk HandOff Store DelFiles DelLookup DelRefused ReadFind ReadRetry DelLookup->23
+5beae1e-old-filler     | OldFillerLeavesParts    | DeleteFindsEntry=TRUE PreFixNoGoneCheck=TRUE                          | Init Lookup DelLookup Demand Tick ReadFail Pick HeaderArrives StartChunk Close DelRelease DelRemove Lookup Demand Pick HeaderArrives StartChunk BodyBreaks
+5beae1e-retry-deadline | ReadsReturn             | MaxEntries=1 PreFixNoDeadline=TRUE PreFixDeleteNoRecheck=TRUE         | Init DelLookup Lookup DelRemove Demand DelLookup Tick Pick HeaderArrives StartChunk WriteChunk HandOff Store DelRemove ReadFind DelLookup ReadRetry ReadFind DelRemove->15
 5beae1e-range-loop     | NoRequestLoop           | NChunks=2 MaxEntries=1 IgnoresRange=TRUE PreFixNoSkip=TRUE            | Init Lookup Demand Pick HeaderArrives StopFetch
 delete-recheck         | DeleteSparesOpen        | PreFixDeleteNoRecheck=TRUE                                            | Init DelLookup Lookup Demand DelRemove
 open-unlocked          | OldFillerNeverTruncates | DeleteFindsEntry=TRUE PreFixOpenUnlocked=TRUE                         | Init Lookup DelLookup Demand Tick ReadFail Pick HeaderArrives StartChunk Close DelRelease DelRemove Lookup Demand Pick HeaderArrives StartChunk OpenPart OpenPart
+kept-no-version        | ChunksNotMixed          | ServerChanges=TRUE PreFixNoVersionCheck=TRUE                          | Init Lookup Demand Pick HeaderArrives Replace StartChunk WritePart BodyBreaks Pick HeaderArrives StartChunk WriteChunk HandOff Store
 length-no-gone         | OlderEntryKeepsOut      | DeleteFindsEntry=TRUE PreFixLengthNoGone=TRUE                         | Init Lookup DelLookup Demand Tick ReadFail Pick Close DelRelease DelRemove Lookup Demand Pick HeaderArrives HeaderArrives
 '
 PROPERTIES=" ReadsReturn "
@@ -82,10 +88,13 @@ while IFS='|' read -r run check consts expected; do
   [[ -z "$run" ]] && continue
   kind=INVARIANT
   [[ "$PROPERTIES" == *" $check "* ]] && kind=PROPERTY
+  # A counterexample is the same on every run only with one worker.
+  workers=1
+  [[ "$expected" == pass ]] && workers=4
   sedargs=(-e "s/^INVARIANT .*/$kind $check/")
   for kv in $consts; do sedargs+=(-e "s/^\( *${kv%%=*} = \).*/\1${kv#*=}/"); done
   sed "${sedargs[@]}" "$HERE/Scratch.cfg" > "$OUT/$run.cfg"
-  (cd "$HERE" && "$JAVA" -Djava.io.tmpdir="$OUT" -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -workers 1 -fp 0 -seed 0 -lncheck final -deadlock \
+  (cd "$HERE" && "$JAVA" -Djava.io.tmpdir="$OUT" -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -workers $workers -fp 0 -seed 0 -lncheck final -deadlock \
       -metadir "$OUT/meta-$run" -config "$OUT/$run.cfg" Scratch.tla) > "$OUT/$run.log" 2>&1 || true
   if grep -q "^Model checking completed. No error has been found" "$OUT/$run.log"; then
     got="pass"

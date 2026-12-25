@@ -52,6 +52,8 @@ interface Platform {
     fun clearBuffer()
     /** True when the active network is metered (cellular, etc.); speculative network prefetches back off. */
     val isMetered: Boolean get() = false
+    /** The network requests go out on, to compare with a later one. Null when offline, and where it isn't known. */
+    val network: Any? get() = null
     /** Pre-warms Coil image requests at original size. With [diskOnly], only decodes already-cached disk entries. */
     fun prefetchImages(urls: List<String>, diskOnly: Boolean) {}
     suspend fun prefetchSubtitles(item: BaseItemDto) {}

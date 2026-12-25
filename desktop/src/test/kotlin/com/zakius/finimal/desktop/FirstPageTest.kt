@@ -49,6 +49,12 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.swing.Swing
 import org.jellyfin.sdk.JellyfinOptions
 import org.jellyfin.sdk.api.client.util.ApiSerializer
@@ -113,12 +119,14 @@ class FirstPageTest {
         start()
     }
     private val dir = Files.createTempDirectory("first-page-test").toFile()
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     init {
         val values = ConcurrentHashMap<String, Any>()
         App.platform = object : Platform by DesktopPlatform {
             override val appFiles = dir
             override val appCache = dir
+            override val scope = appScope
             override fun configure(options: JellyfinOptions.Builder) { options.deviceInfo = DeviceInfo("test", "test") }
             override fun scheduleHousekeeping() {}
             override val store = object : KeyValueStore {
@@ -136,7 +144,7 @@ class FirstPageTest {
     }
 
     private val owners = ArrayList<SemanticsOwner>()
-    private val recomposer = FrameRecomposer(kotlinx.coroutines.Dispatchers.Swing) {}
+    private val recomposer = FrameRecomposer(Dispatchers.Swing) {}
     private val scene = CanvasLayersComposeScene(
         recomposer, Density(1f), size = IntSize(1280, 800),
         platformContext = object : PlatformContext by PlatformContext.Empty() {
@@ -157,6 +165,8 @@ class FirstPageTest {
         }
         origin.stop(0)
         AppCache.clear()
+        // A list is saved after it shows; a save still running would land in the next test's folder.
+        runBlocking { appScope.coroutineContext.job.cancelAndJoin() }
         dir.deleteRecursively()
     }
 

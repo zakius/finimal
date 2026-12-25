@@ -31,10 +31,14 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -50,8 +54,12 @@ import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.api.UserItemDataDto
 
 class CacheTest {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
     @AfterTest fun cleanup() {
         AppCache.clear()
+        // A prefetch saves its list after handing it over; a save still running would land in the next test's folder.
+        runBlocking { appScope.coroutineContext.job.cancelAndJoin() }
     }
 
     private fun movie(
@@ -132,6 +140,7 @@ class CacheTest {
         App.platform = object : Platform by DesktopPlatform {
             override val appFiles = dir
             override val appCache = dir
+            override val scope = appScope
             // DesktopPlatform's would save a device id in the real settings.
             override fun configure(options: JellyfinOptions.Builder) { options.deviceInfo = DeviceInfo("test", "test") }
             override val store = object : KeyValueStore {
