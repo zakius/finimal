@@ -180,13 +180,28 @@ class CacheTest {
         assertEquals(items, ListSnapshots.read(key)?.items)
         ListSnapshots.write(key, answer(items.take(1)))
         assertEquals(items.take(1), ListSnapshots.read(key)?.items)
+        assertNull(ListSnapshots.readHead(key, 100), "a list this short is read whole at once")
+        ListSnapshots.write(key, answer(items))
+        assertEquals(items.take(100), ListSnapshots.readHead(key, 100))
 
         val files = App.platform.appCache.resolve("lists").listFiles()!!
         assertEquals(1, files.size, "no temp file is left behind")
         files.single().writeText("[{")
         assertNull(ListSnapshots.read(key))
+        assertNull(ListSnapshots.readHead(key, 100))
         files.single().writeText(ApiSerializer.json.encodeToString(items))
         assertEquals(items, ListSnapshots.read(key)?.items, "a list saved by 0.10.26")
+        assertEquals(items.take(100), ListSnapshots.readHead(key, 100))
+    }
+
+    @Test fun everyoneWhoWantsTheSavedCopyAtOnceGetsItFromOneRead() = runBlocking {
+        useTempPlatform()
+        val key = AppCache.listKey("lib", Sort.NAME, false, "")
+        val result = BaseItemDtoQueryResult(items = List(5_000) { i -> movie("Film $i") }, totalRecordCount = 5_000, startIndex = 0)
+        ListSnapshots.write(key, ListAnswer(result.items, digest = null, ApiSerializer.encodeRequestBody(result)!!.toByteArray()))
+        val reads = List(4) { async(Dispatchers.IO) { AppCache.getOrReadList(key)!!.items } }.map { it.await() }
+        assertEquals(result.items, reads[0])
+        for (read in reads) assertSame(reads[0], read)
     }
 
     @Test fun onlyASearchNamesALimit() = runBlocking {

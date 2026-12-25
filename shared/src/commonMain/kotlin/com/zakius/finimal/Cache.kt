@@ -70,6 +70,8 @@ object AppCache {
     private val inFlightItems = ConcurrentHashMap<List<Any?>, Deferred<BaseItemDto>>()
     private val inFlightSegments = ConcurrentHashMap<List<Any?>, Deferred<List<org.jellyfin.sdk.model.api.MediaSegmentDto>>>()
     private val inFlightLists = ConcurrentHashMap<List<Any?>, ListPrefetch>()
+    /** One lock per list, so that everyone who wants its saved copy at once gets it from one read. */
+    private val savedListReads = ConcurrentHashMap<List<Any?>, Any>()
     private val inFlightPrefetches = ConcurrentHashMap<Any, Job>()
     private var firstList: FirstList? = null // Under [lock].
 
@@ -111,6 +113,19 @@ object AppCache {
                 if (!fromNetwork && prevSeason != null && prevSeason.fromNetwork) continue
                 lists[seasonKey] = ListEntry(eps, fromNetwork, fetchedAtMs, localChanges, digest = null)
             }
+        }
+    }
+
+    /** The list for [key] from memory, or else from its saved copy, which then is in memory too. */
+    fun getOrReadList(key: List<Any?>): ListEntry? {
+        val gen = generation.get()
+        synchronized(savedListReads.computeIfAbsent(key) { Any() }) {
+            getList(key)?.let { return it }
+            val disk = ListSnapshots.read(key) ?: return null
+            val shared = shareItems(key, shown = null, disk.items)
+            if (generation.get() != gen) return null
+            putList(key, shared, fromNetwork = false, digest = disk.digest)
+            return getList(key)
         }
     }
 
@@ -390,13 +405,7 @@ object AppCache {
                 val sort = App.prefs.librarySort(id)
                 val unplayed = App.prefs.libraryUnplayed(id)
                 val cacheKey = listOf(base, user, id, sort, unplayed, "")
-                val existing = getList(cacheKey)
-                val list = existing?.items ?: ListSnapshots.read(cacheKey)?.let { disk ->
-                    val shared = shareItems(cacheKey, shown = null, disk.items)
-                    if (generation.get() == gen) putList(cacheKey, shared, fromNetwork = false, digest = disk.digest)
-                    shared
-                }
-                if (list == null) continue
+                val list = getOrReadList(cacheKey)?.items ?: continue
                 if (index == 0) {
                     // The likeliest library to open: its posters don't wait for the other lists to be read.
                     prefetchPosters(list.take(15).mapNotNull { App.server.imageUrl(it) })
@@ -452,19 +461,9 @@ object AppCache {
         val seasonsKey = listOf(base, user, seriesId)
         val episodesKey = listOf(base, user, seriesId, "episodes")
         launchSpeculative(listOf("series", base, user, seriesId)) {
-            if (getList(seasonsKey) == null) {
-                ListSnapshots.read(seasonsKey)?.let {
-                    if (generation.get() == gen) putList(seasonsKey, it.items, fromNetwork = false, digest = it.digest)
-                }
-            }
-            if (getList(episodesKey) == null) {
-                ListSnapshots.read(episodesKey)?.let {
-                    if (generation.get() == gen) putList(episodesKey, it.items, fromNetwork = false, digest = it.digest)
-                }
-            }
+            val seasonsCached = getOrReadList(seasonsKey)
+            val episodesCached = getOrReadList(episodesKey)
             if (App.platform.isMetered) return@launchSpeculative
-            val seasonsCached = getList(seasonsKey)
-            val episodesCached = getList(episodesKey)
             val fetchSeasons = seasonsCached == null || !isListFresh(seasonsCached, maxAgeMs = 30_000L)
             val fetchEpisodes = episodesCached == null || !isListFresh(episodesCached, maxAgeMs = 30_000L)
             if (!fetchSeasons && !fetchEpisodes) return@launchSpeculative
@@ -536,6 +535,7 @@ object AppCache {
             firstList?.answer?.cancel()
             firstList = null
         }
+        savedListReads.clear()
         inFlightItems.values.forEach { it.cancel() }
         inFlightItems.clear()
         inFlightSegments.values.forEach { it.cancel() }
