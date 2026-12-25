@@ -6,7 +6,11 @@ set -euo pipefail
 run="$1"
 deadline=$((SECONDS + 3600))
 while ((SECONDS < deadline)); do
-  view="$(gh run view "$run" --json status,conclusion,url,jobs)"
+  # A run that waits for an earlier one has no jobs yet: GitHub answers 404 when asked for them.
+  if ! view="$(gh run view "$run" --json status,conclusion,url,jobs)"; then
+    sleep 20
+    continue
+  fi
   failed="$(jq -r '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .name' <<< "$view")"
   if [[ -n "$failed" ]]; then
     echo "run $run: failed job(s): $(tr '\n' ' ' <<< "$failed")"
