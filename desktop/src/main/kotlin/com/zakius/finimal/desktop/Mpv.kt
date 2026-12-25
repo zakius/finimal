@@ -14,6 +14,7 @@ import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.PointerByReference
+import finimal.core.MAX_EARLY_START_MS
 import finimal.core.catching
 import java.lang.ref.Reference
 import java.util.concurrent.locks.ReentrantReadWriteLock
@@ -103,6 +104,7 @@ private const val FORMAT_DOUBLE = 5
 private const val EVENT_SHUTDOWN = 1
 private const val EVENT_END_FILE = 7
 private const val EVENT_FILE_LOADED = 8
+private const val EVENT_PLAYBACK_RESTART = 21
 private const val EVENT_PROPERTY_CHANGE = 22
 private const val END_FILE_REASON_ERROR = 4
 private const val RENDER_PARAM_API_TYPE = 1
@@ -162,6 +164,8 @@ class Mpv(options: Map<String, String>) {
     var volume by mutableDoubleStateOf(100.0); private set
     var muted by mutableStateOf(false); private set
     var loaded by mutableStateOf(false); private set
+    /** Where playback of the last [load] began, in seconds. Null until its first frame. */
+    var playbackStart by mutableStateOf<Double?>(null); private set
     /** Set when a file ends with an error; cleared by the next [load]. */
     var error by mutableStateOf<String?>(null); private set
     /** Bumped when the track list changes, so menus re-read [tracks]. */
@@ -223,6 +227,18 @@ class Mpv(options: Map<String, String>) {
         renderThread = thread(name = "mpv-render", isDaemon = true) { renderLoop() }
     }
 
+    /**
+     * The start position [load] was given, until playback has started at the keyframe before it. Until then no frame or
+     * position is let out, because the keyframe may turn out to be too far back.
+     */
+    @Volatile private var keyframeStart: Double? = null
+    @Volatile private var startCorrected = false
+
+    private fun tooEarly(seconds: Double): Boolean {
+        val wanted = keyframeStart ?: return false
+        return seconds < wanted - MAX_EARLY_START_MS / 1000.0
+    }
+
     private var seekingNow = false
     private var cacheWait = false
     private var coreIdle = true
@@ -237,6 +253,20 @@ class Mpv(options: Map<String, String>) {
                     onLoaded()
                     loaded = true
                     tracksChanged++
+                }
+                // A load or a seek has its first frame. Until then time-pos reads the position asked for.
+                EVENT_PLAYBACK_RESTART -> if (playbackStart == null) {
+                    val wanted = keyframeStart
+                    val landed = get("time-pos")?.toDoubleOrNull()
+                    if (wanted != null && landed != null && tooEarly(landed) && !startCorrected) {
+                        startCorrected = true
+                        command("seek", "$wanted", "absolute+exact")
+                    } else {
+                        if (landed != null) position = landed
+                        playbackStart = landed
+                        keyframeStart = null
+                        requestRender()
+                    }
                 }
                 EVENT_END_FILE -> {
                     val d = e.getPointer(16)
@@ -255,7 +285,8 @@ class Mpv(options: Map<String, String>) {
                     when (name) {
                         "time-pos" -> {
                             val seconds = d ?: 0.0
-                            if (kotlin.math.abs(seconds - position) >= 0.25 || seconds == 0.0) position = seconds
+                            val moved = kotlin.math.abs(seconds - position) >= 0.25 || seconds == 0.0
+                            if (moved && !tooEarly(seconds)) position = seconds
                         }
                         "duration" -> duration = d ?: 0.0
                         // Arrives for every packet read. A drop (a seek or a new file) shows at once.
@@ -287,9 +318,9 @@ class Mpv(options: Map<String, String>) {
                             if (loaded) requestRender()
                         }
                     }
-                    buffering = !loaded || cacheWait || seekingNow
                 }
             }
+            buffering = !loaded || cacheWait || seekingNow || keyframeStart != null
         }
     }
 
@@ -307,6 +338,7 @@ class Mpv(options: Map<String, String>) {
 
     private fun renderLoop() {
         var current: Bitmap? = null
+        var heldBack = false
         val sizeMem = Memory(8)
         val formatMem = Memory(5).apply { setString(0, "bgr0") }
         val strideMem = Memory(8)
@@ -332,7 +364,13 @@ class Mpv(options: Map<String, String>) {
             if (w <= 0 || h <= 0) continue
             // mpv only announces new frames, so after a resize, redraw the last frame at the new size.
             val newFrame = (flags and RENDER_UPDATE_FRAME) != 0L
-            if (!newFrame && current != null && current.width == w && current.height == h) continue
+            if (!newFrame && current != null && current.width == w && current.height == h) {
+                if (heldBack && keyframeStart == null) {
+                    heldBack = false
+                    frame = current.asComposeImageBitmap()
+                }
+                continue
+            }
             val spare = if (bitmaps.size == 2) bitmaps.removeFirst() else null
             val bitmap = if (spare != null && spare.width == w && spare.height == h) {
                 spare
@@ -355,7 +393,9 @@ class Mpv(options: Map<String, String>) {
             bitmap.notifyPixelsChanged()
             if (current != null) bitmaps.addLast(current)
             current = bitmap
-            frame = bitmap.asComposeImageBitmap()
+            // mpv waits for each frame to be rendered, so one held back is rendered too.
+            heldBack = keyframeStart != null
+            if (!heldBack) frame = bitmap.asComposeImageBitmap()
         }
     }
 
@@ -375,9 +415,20 @@ class Mpv(options: Map<String, String>) {
 
     fun set(name: String, value: String) = command("set", name, value)
 
-    fun load(url: String, startSeconds: Double) {
+    /**
+     * [atKeyframe] starts at the last keyframe before [startSeconds] instead, so no video is fetched or decoded that isn't
+     * shown. mpv can't limit how far back that is, so a start more than [MAX_EARLY_START_MS] early is corrected by a seek.
+     */
+    fun load(url: String, startSeconds: Double, atKeyframe: Boolean = false) {
         error = null
         loaded = false
+        playbackStart = null
+        keyframeStart = if (atKeyframe) startSeconds else null
+        startCorrected = false
+        // Applies to the start only: every seek says itself whether it is exact.
+        set("hr-seek", if (atKeyframe) "no" else "default")
+        // Without this only an exact start looks for a subtitle that began before the keyframe and still shows.
+        if (atKeyframe) set("demuxer-mkv-subtitle-preroll", "yes")
         // Set the start property rather than pass loadfile's per-file options. Their argument position moved in mpv 0.38,
         // which added an index before them, and 0.37 (Ubuntu 24.04) rejects the newer form. Commands run in order, so
         // the start is set by the time the file opens.
@@ -395,7 +446,25 @@ class Mpv(options: Map<String, String>) {
         pauseWanted = true
         set("pause", "yes")
     }
-    fun seek(seconds: Double, exact: Boolean = true) = command("seek", "$seconds", if (exact) "absolute+exact" else "absolute+keyframes")
+    fun seek(seconds: Double, exact: Boolean = true) {
+        keyframeStart = null
+        command("seek", "$seconds", if (exact) "absolute+exact" else "absolute+keyframes")
+    }
+
+    /**
+     * For files without an index, where mpv goes to the keyframe after a position instead of the one before it, and so skips
+     * video. Exact starts and seeks then look for a keyframe from 10 s earlier, which is as far apart as encoders usually
+     * put them. That takes longer, so it isn't for every file.
+     */
+    fun searchFromEarlier() = set("hr-seek-demuxer-offset", "10")
+
+    /** Plays the file's default audio track if the one set before [load] isn't in the file: mpv then plays no sound. */
+    fun replaceMissingAudio(tracks: List<Track>) {
+        if (tracks.any { it.type == "audio" && it.selected }) return
+        // mpv has put aid back to "auto" by now without choosing a track, and ignores a value that is already set.
+        set("aid", "no")
+        set("aid", "auto")
+    }
 
     /** Reads a property. Call it from the event thread or menus, never on the UI thread's frame path. */
     fun get(name: String): String? = handle.read {

@@ -11,6 +11,12 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
+ * How long a demand outlives its connection. A player often closes a request and asks for the same chunk again a moment
+ * later, and without a demand the chunk's fetch would be cancelled and start over. A newer demand goes first anyway.
+ */
+private const val REOPEN_GRACE_MS = 100L
+
+/**
  * Serves [Scratch] entries over HTTP on the loopback interface, so any player can stream from the chunks on disk.
  * Each request opens a reader [Scratch.Demand], and the filler fetches [ahead] bytes beyond what was sent. The path
  * carries a random token because other apps on the device can reach a loopback port too.
@@ -56,6 +62,27 @@ class ScratchServer(private val scratch: () -> Scratch, private val ahead: Long 
         pool.shutdownNow()
     }
 
+    /**
+     * A thread waiting for bytes doesn't notice that the player hung up, and its [demand] would keep the filler fetching
+     * for nobody. So another one reads the connection: the player sends nothing more, and the read ends when it hangs up
+     * or [client] is closed. A client that closes only its sending side looks the same and gets no more bytes; neither
+     * mpv nor OkHttp does that.
+     */
+    private fun dropOnHangUp(client: Socket, demand: Scratch.Demand) {
+        client.soTimeout = 0
+        catching {
+            pool.execute {
+                catching {
+                    val input = client.getInputStream()
+                    var byte = input.read()
+                    while (byte >= 0) byte = input.read()
+                }
+                catching { Thread.sleep(REOPEN_GRACE_MS) }
+                demand.close()
+            }
+        }
+    }
+
     private fun serve(client: Socket) {
         client.tcpNoDelay = true
         client.soTimeout = 30_000
@@ -93,6 +120,7 @@ class ScratchServer(private val scratch: () -> Scratch, private val ahead: Long 
             return respond("404 Not Found", "Content-Length: 0")
         }
         demand.use {
+            dropOnHangUp(client, demand)
             val length = try {
                 entry.awaitLength(waitMs)
             } catch (e: HttpStatus) {
@@ -123,7 +151,12 @@ class ScratchServer(private val scratch: () -> Scratch, private val ahead: Long 
                         return
                     }
                     if (n < 0) return
-                    out.write(buf, 0, n)
+                    try {
+                        out.write(buf, 0, n)
+                    } catch (e: IOException) {
+                        Thread.sleep(REOPEN_GRACE_MS)
+                        return
+                    }
                     pos += n
                     demand.moveTo(pos)
                 }

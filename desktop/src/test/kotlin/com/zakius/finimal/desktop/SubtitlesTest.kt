@@ -47,6 +47,17 @@ class SubtitlesTest {
         assertNull(burnInIndex(source, null))
     }
 
+    @Test fun mpvCountsTheFilesOwnTracksOfEachType() {
+        val video = sub(0, "und", text = false).copy(type = MediaStreamType.VIDEO)
+        val audio = sub(1, "jpn", text = false).copy(type = MediaStreamType.AUDIO)
+        val file = source.copy(mediaStreams = listOf(sub(5, "ger", text = true, external = true), video, audio) + source.mediaStreams!!)
+        assertEquals("1", trackId(file, 1))
+        assertEquals("1", trackId(file, 2))
+        assertEquals("2", trackId(file, 3))
+        assertNull(trackId(file, 4), "a subtitle in its own file")
+        assertNull(trackId(file, null))
+    }
+
     // Matroska files and Jellyfin say "ger", Media3 stores "de", and other files say "deu".
     @Test fun aLanguageMatchesItselfInEveryCode() {
         for ((bibliographic, short) in listOf("ger" to "de", "fre" to "fr", "chi" to "zh", "cze" to "cs", "dut" to "nl", "gre" to "el", "rum" to "ro")) {
