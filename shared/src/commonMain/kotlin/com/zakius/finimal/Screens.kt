@@ -451,7 +451,8 @@ private fun loadFresh(
                             null
                         }
                         val saved = withContext(Dispatchers.IO) { AppCache.getOrReadList(cacheKey) }
-                        head?.cancel()
+                        // An unreadable copy can still have readable first items: they show while the server is asked.
+                        if (saved != null) head?.cancel() else head?.join()
                         if (saved != null) {
                             cached = withContext(Dispatchers.Default) { AppCache.shareItems(cacheKey, onScreen(), saved.items) }
                             AppCache.putList(cacheKey, cached, fromNetwork = false, digest = saved.digest)

@@ -503,7 +503,7 @@ class FirstPageTest {
 
     @Test fun aGridLeftFurtherDownWaitsForTheWholeList() {
         var visible by mutableStateOf(true)
-        whole.release()
+        saveHalfAList()
         ui {
             scene.setContent {
                 val saved = rememberSaveableStateHolder()
@@ -512,13 +512,16 @@ class FirstPageTest {
                 }
             }
         }
+        waitUntil("first saved films, at the top") { "Film 1000" in filmsShown() }
+        assertNull(cached())
+        whole.release()
         waitUntil("whole list") { cached() != null }
         repeat(30) { wheel(10f) }
         repeat(100) { frame() } // The wheel's scroll glides on for a moment.
         val before = filmsShown()
         assertFalse("Film 1000" in before)
 
-        // As after a restart, with the list saved but not in memory. The server's answer is held back again.
+        // As after a restart, with the same half list saved and none in memory. The server's answer is held back again.
         ui { visible = false }
         repeat(5) { frame() }
         AppCache.clear()
