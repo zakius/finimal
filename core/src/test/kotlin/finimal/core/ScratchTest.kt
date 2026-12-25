@@ -7,6 +7,7 @@ import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -37,6 +38,9 @@ class ScratchTest {
     /** The server answers a range from the start of the chunk it falls in, and says so. */
     @Volatile private var alignRange = false
     private val starts = CopyOnWriteArrayList<Long>()
+    /** The Range headers, without "bytes=". */
+    private val ranges = CopyOnWriteArrayList<String>()
+    private val sent = AtomicLong()
 
     private val origin = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         executor = Executors.newCachedThreadPool()
@@ -45,6 +49,7 @@ class ScratchTest {
                 val rangeHeader = ex.requestHeaders.getFirst("Range")
                 val from = if (rangeHeader != null) rangeHeader.removePrefix("bytes=").substringBefore('-').toLong() else null
                 starts += from ?: 0
+                ranges += rangeHeader.orEmpty().removePrefix("bytes=")
                 if (hang) Thread.sleep(60_000)
                 if (failFirst > 0) {
                     failFirst--
@@ -59,9 +64,11 @@ class ScratchTest {
                 if (lastModified != null) ex.responseHeaders.add("Last-Modified", lastModified)
                 var start = if (from != null && honorRange) from.toInt() else 0
                 if (alignRange) start -= start % chunk
+                val last = rangeHeader?.substringAfter('-')?.toIntOrNull()
+                val end = if (last != null && honorRange) last + 1 else content.size
                 if (from != null && honorRange) {
-                    ex.responseHeaders.add("Content-Range", "bytes $start-${content.size - 1}/${content.size}")
-                    ex.sendResponseHeaders(206, (content.size - start).toLong())
+                    ex.responseHeaders.add("Content-Range", "bytes $start-${end - 1}/${content.size}")
+                    ex.sendResponseHeaders(206, (end - start).toLong())
                 } else {
                     ex.sendResponseHeaders(200, content.size.toLong())
                 }
@@ -69,14 +76,15 @@ class ScratchTest {
                 dropAfter = -1
                 var pos = start
                 val began = System.nanoTime()
-                while (pos < content.size) {
-                    val n = minOf(8192, content.size - pos)
+                while (pos < end) {
+                    val n = minOf(8192, end - pos)
                     if (drop >= 0 && pos - start >= drop) {
                         ex.close()
                         return@createContext
                     }
                     ex.responseBody.write(content, pos, n)
                     ex.responseBody.flush()
+                    sent.addAndGet(n.toLong())
                     pos += n
                     if (bytesPerSecond != Long.MAX_VALUE) {
                         val due = (pos - start) * 1_000_000_000L / bytesPerSecond - (System.nanoTime() - began)
@@ -141,7 +149,7 @@ class ScratchTest {
         }
     }
 
-    @Test fun rangeFromMiddleStartsAtItsChunk() {
+    @Test fun aRangeOfAFileOfUnknownLengthStartsAtItsChunk() {
         entry()
         get(range = "bytes=500000-").use { r ->
             assertEquals(206, r.code)
@@ -222,7 +230,7 @@ class ScratchTest {
 
     @Test fun aConnectionThatDropsAfterProgressIsRetriedWithoutALongerWait() {
         // Part of a chunk after a whole one: its sync ends before the drop, as with 4 MiB chunks, and doesn't cut the wait.
-        dropEvery = 4L * chunk + chunk * 3 / 4
+        dropEvery = 4L * chunk + chunk * 7 / 8
         bytesPerSecond = 2 * 1024 * 1024
         val began = System.currentTimeMillis()
         entry().download()
@@ -343,6 +351,144 @@ class ScratchTest {
         assertStored(content)
     }
 
+    /** Reads a few bytes at [at] the way a player does after a seek, and leaves. */
+    private fun peek(e: Scratch.Entry, at: Int) {
+        e.demand(at.toLong(), 100, Scratch.Priority.READ).use {
+            val buf = ByteArray(100)
+            val n = e.read(at.toLong(), buf, 0, buf.size, 5_000)
+            assertContentEquals(slice(at, at + n), buf.copyOf(n))
+        }
+    }
+
+    private fun parts() = File(dir, "k").list().orEmpty().filter { it.endsWith(".part") }
+
+    @Test fun aSeekFetchesFromTheWantedByteAndTheBufferFillsTheGap() {
+        onDisk()
+        val at = 5 * chunk + chunk / 2
+        val e = entry()
+        e.demand(at.toLong(), chunk.toLong(), Scratch.Priority.READ).use {
+            awaitTrue("the window is full") { e.contiguous(at.toLong()) >= chunk + chunk / 2 }
+            e.download()
+        }
+        assertEquals(listOf("$at-", "0-", "${7 * chunk}-"), ranges.toList())
+        assertStored(content)
+    }
+
+    @Test fun aReaderAndABufferShareTheChunkTheReaderIsIn() {
+        onDisk()
+        bytesPerSecond = 1024 * 1024
+        val e = entry()
+        val at = 5L * chunk + chunk / 2
+        e.demand(at, 2L * chunk, Scratch.Priority.READ).use {
+            assertTrue(e.read(at, ByteArray(10), 0, 10, 5_000) > 0)
+            e.demand(5L * chunk, Long.MAX_VALUE, Scratch.Priority.BUFFER).use {
+                awaitTrue("the buffer is full") { (5..16).all { i -> File(dir, "k/$i").exists() } }
+            }
+        }
+        // The reader's bytes come first, then the gap before them, then the rest.
+        assertEquals(listOf("$at-", "${5 * chunk}-${at - 1}", "${8 * chunk}-"), ranges.toList())
+        e.download()
+        assertStored(content)
+    }
+
+    @Test fun aChunkIsFilledAroundThreeSeeks() {
+        onDisk()
+        bytesPerSecond = 32 * 1024
+        val e = entry()
+        for (eighth in listOf(6, 4, 2)) peek(e, 5 * chunk + eighth * chunk / 8)
+        assertEquals(listOf("5.part"), parts())
+        bytesPerSecond = Long.MAX_VALUE
+        e.download()
+        assertStored(content)
+        // Before, between and after the three runs, each byte is asked for once.
+        val gaps = ranges.drop(3).filter { it.substringBefore('-').toInt() / chunk == 5 }
+        assertTrue(gaps.size >= 3, "ranges $ranges")
+    }
+
+    @Test fun sequentialReadingAndDownloadsTakeOneRequest() {
+        // With a window, the fetch would end whenever it gets that far ahead of the reader.
+        server.close()
+        server = ScratchServer({ scratch }, ahead = Long.MAX_VALUE, waitMs = 5_000)
+        onDisk()
+        entry()
+        get(range = "bytes=${chunk / 2}-").use { r -> assertContentEquals(slice(chunk / 2), r.body.bytes()) }
+        assertEquals(listOf("${chunk / 2}-"), ranges.toList())
+        assertTrue(scratch.delete("k"))
+        ranges.clear()
+        entry().download()
+        assertEquals(listOf("0-"), ranges.toList())
+    }
+
+    @Test fun aFileReplacedAfterASeekIsNotMixedIntoItsGap() {
+        onDisk()
+        val e = entry()
+        peek(e, 5 * chunk + chunk / 2)
+        served = replacement
+        lastModified = "Tue, 15 Dec 2026 10:43:48 GMT"
+        e.download()
+        assertStored(replacement)
+    }
+
+    @Test fun aSeekStartsAtItsChunkWhenTheServerDoesNotTellVersionsApart() {
+        onDisk()
+        lastModified = null
+        val e = entry()
+        peek(e, 5 * chunk + chunk / 2)
+        peek(e, 9 * chunk + chunk / 2)
+        assertEquals(listOf(5 * chunk + chunk / 2, 5 * chunk, 9 * chunk).map { it.toLong() }, starts.toList())
+        e.download()
+        assertStored(content)
+    }
+
+    @Test fun aSeekWorksWhenTheServerIgnoresOrMovesTheRange() {
+        onDisk()
+        alignRange = true
+        val e = entry()
+        peek(e, 5 * chunk + chunk / 2)
+        alignRange = false
+        honorRange = false
+        peek(e, 9 * chunk + chunk / 2)
+        e.download()
+        assertStored(content)
+    }
+
+    @Test fun abandonedSeeksLeaveAFewPartsThatCount() {
+        onDisk()
+        bytesPerSecond = 2 * 1024 * 1024
+        val e = entry()
+        for (i in 0..12) peek(e, i * chunk + chunk / 2)
+        awaitTrue("the filler stops") { e.bytes() == parts().sumOf { File(dir, "k/$it").length() - chunk / 2 } }
+        assertEquals(4, parts().size)
+        bytesPerSecond = Long.MAX_VALUE
+        e.download()
+        assertEquals(content.size.toLong(), e.bytes())
+        assertStored(content)
+    }
+
+    @Test fun aGapIsFilledOverConnectionsThatKeepBreaking() {
+        val others = (0..15).filter { it != 5 }
+        onDisk(*others.toIntArray())
+        val e = entry()
+        bytesPerSecond = 256 * 1024
+        peek(e, 5 * chunk + chunk / 2)
+        dropEvery = chunk / 4L
+        bytesPerSecond = Long.MAX_VALUE
+        e.download(stallMs = 2_500)
+        assertEquals("${5 * chunk}-${5 * chunk + chunk / 2 - 1}", ranges[1])
+        assertStored(content)
+    }
+
+    @Test fun aSeekBackInTheSameChunkDoesNotWaitForItsEnd() {
+        onDisk()
+        bytesPerSecond = 16 * 1024
+        val e = entry()
+        e.demand(5L * chunk + chunk / 2, Long.MAX_VALUE, Scratch.Priority.READ).use {
+            assertTrue(e.read(5L * chunk + chunk / 2, ByteArray(10), 0, 10, 5_000) > 0)
+            peek(e, 5 * chunk + 100)
+        }
+        assertEquals("${5 * chunk + 100}-${5 * chunk + chunk / 2 - 1}", ranges[1])
+    }
+
     @Test fun aFailureTheFillerRecoveredFromDoesNotFailALaterRead() {
         dropAfter = chunk / 2L
         val e = entry()
@@ -423,6 +569,32 @@ class ScratchTest {
             }
         }
         assertContentEquals(slice(from), got.toByteArray())
+        assertEquals(1, starts.size)
+    }
+
+    @Test fun aPlayerThatClosesStopsTheSkipToItsByte() {
+        honorRange = false
+        bytesPerSecond = 256 * 1024
+        onDisk()
+        entry().demand(15L * chunk, 100, Scratch.Priority.READ).use {
+            awaitTrue("the skip begins") { sent.get() > chunk }
+        }
+        Thread.sleep(300)
+        val before = sent.get()
+        Thread.sleep(1_000)
+        assertEquals(before, sent.get())
+    }
+
+    @Test fun aSeekWhileSkippingTakesWhatTheAnswerStillReaches() {
+        honorRange = false
+        bytesPerSecond = 512 * 1024
+        onDisk()
+        val e = entry()
+        e.demand(15L * chunk, 100, Scratch.Priority.READ).use {
+            awaitTrue("the skip begins") { sent.get() > chunk }
+            peek(e, 6 * chunk + 100)
+            peek(e, 11 * chunk + 100)
+        }
         assertEquals(1, starts.size)
     }
 
