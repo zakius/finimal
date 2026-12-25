@@ -37,10 +37,18 @@ class NextEpisodeTest {
     /** Ten chunks. The last one holds 100 bytes, less than an index takes. */
     private val size = 9L * chunk + 100
     @Volatile private var pauseMs = 0L
+    @Volatile private var refuse = false
+    @Volatile private var hungUp = false
+    @Volatile private var metered = false
 
     private val origin = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         executor = Executors.newCachedThreadPool()
         createContext("/") { exchange ->
+            if (refuse) {
+                exchange.sendResponseHeaders(404, -1)
+                exchange.close()
+                return@createContext
+            }
             val from = exchange.requestHeaders.getFirst("Range").removePrefix("bytes=").substringBefore('-').toLong()
             exchange.responseHeaders.add("Content-Range", "bytes $from-${size - 1}/$size")
             exchange.sendResponseHeaders(206, size - from)
@@ -53,7 +61,7 @@ class NextEpisodeTest {
                     if (pauseMs > 0) Thread.sleep(pauseMs)
                 }
             } catch (e: IOException) {
-                // The scratch hung up.
+                hungUp = true
             }
             exchange.close()
         }
@@ -71,10 +79,10 @@ class NextEpisodeTest {
         dir.deleteRecursively()
     }
 
-    private fun usePlatform(metered: Boolean) {
+    private fun usePlatform() {
         val values = mutableMapOf<String, Any?>()
         App.platform = object : Platform by DesktopPlatform {
-            override val isMetered = metered
+            override val isMetered get() = metered
             override val store = object : KeyValueStore {
                 override fun get(key: String) = values[key]
                 override fun keys() = values.keys.toSet()
@@ -92,7 +100,7 @@ class NextEpisodeTest {
     }
 
     @Test fun theStartAndTheEndAreFetchedOnceTheEpisodeBeforeIsBuffered() = runBlocking {
-        usePlatform(metered = false)
+        usePlatform()
         var buffered = false
         val fetch = launch { fetchOpening(nextId, scratch, { buffered }) { entry } }
         delay(1_500)
@@ -106,16 +114,42 @@ class NextEpisodeTest {
     }
 
     @Test fun leavingStopsTheFetch() = runBlocking {
-        usePlatform(metered = false)
+        usePlatform()
         pauseMs = 50
         val fetch = launch(Dispatchers.Default) { fetchOpening(nextId, scratch, { true }) { entry } }
         withTimeout(10_000) { while (entry.contiguous(0) == 0L) delay(20) }
         fetch.cancelAndJoin()
         assertFalse(entry.inUse())
+        withTimeout(5_000) { while (!hungUp) delay(20) }
+    }
+
+    @Test fun aNetworkThatBecomesMeteredStopsTheFetch() = runBlocking {
+        usePlatform()
+        pauseMs = 50
+        val fetch = launch(Dispatchers.Default) { fetchOpening(nextId, scratch, { true }) { entry } }
+        withTimeout(10_000) { while (entry.contiguous(0) == 0L) delay(20) }
+        metered = true
+        withTimeout(5_000) { fetch.join() }
+        assertFalse(entry.inUse())
+        withTimeout(5_000) { while (!hungUp) delay(20) }
+    }
+
+    @Test fun aRefusedFileIsGivenUp() = runBlocking {
+        usePlatform()
+        refuse = true
+        withTimeout(30_000) { fetchOpening(nextId, scratch, { true }) { entry } }
+        assertFalse(entry.inUse())
+    }
+
+    @Test fun anEntryEvictedBeforeTheFetchIsSkipped() = runBlocking {
+        usePlatform()
+        withTimeout(10_000) { fetchOpening(nextId, scratch, { true }) { entry.also { scratch.delete("next") } } }
+        assertEquals(-1, entry.length)
     }
 
     @Test fun aMeteredNetworkIsLeftAlone() = runBlocking {
-        usePlatform(metered = true)
+        metered = true
+        usePlatform()
         withTimeout(10_000) { fetchOpening(nextId, scratch, { true }) { entry } }
         assertEquals(-1, entry.length)
     }

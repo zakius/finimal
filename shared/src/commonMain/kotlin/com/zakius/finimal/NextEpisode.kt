@@ -16,6 +16,9 @@ private const val END_BYTES = 2_000_000L
 /** The most [fetchOpening] adds to the buffer: two whole chunks at the start and two at the end. */
 const val MAX_OPENING_BYTES = 16L * 1024 * 1024
 
+/** A fetch that gets nothing for this long is given up: the server refuses the file or is gone. */
+private const val STALLED_MS = 15_000L
+
 /** Whether the file is on disk from [margin] bytes before the [position] (0 to 1) to its end. */
 fun Scratch.Entry.reachesEnd(position: Double, margin: Long): Boolean {
     val size = length
@@ -31,7 +34,7 @@ fun Scratch.Entry.reachesEnd(position: Double, margin: Long): Boolean {
  *
  * [entryFor] gives the scratch entry the episode will play from, or null when it shouldn't be fetched.
  */
-suspend fun fetchOpening(nextId: String, scratch: Scratch, buffered: () -> Boolean, entryFor: (BaseItemDto) -> Scratch.Entry?) {
+suspend fun fetchOpening(nextId: String, scratch: Scratch, buffered: suspend () -> Boolean, entryFor: (BaseItemDto) -> Scratch.Entry?) {
     // The wait comes first: right after a seek, the player may still tell its old position.
     do delay(1_000) while (!buffered())
     withContext(Dispatchers.IO) {
@@ -48,10 +51,22 @@ suspend fun fetchOpening(nextId: String, scratch: Scratch, buffered: () -> Boole
             fun missing() = chunks.any { i -> entry.contiguous(i * chunkSize) < minOf(chunkSize, size - i * chunkSize) }
             if (!missing()) continue
             if (App.platform.isMetered) return@withContext
-            entry.demand(chunks.first * chunkSize, (chunks.last - chunks.first + 1) * chunkSize, Scratch.Priority.DOWNLOAD).use {
+            val demand = try {
+                entry.demand(chunks.first * chunkSize, (chunks.last - chunks.first + 1) * chunkSize, Scratch.Priority.DOWNLOAD)
+            } catch (e: IllegalStateException) {
+                // The buffer evicted the entry in the meantime.
+                return@withContext
+            }
+            demand.use {
+                var bytes = entry.bytes()
+                var idleMs = 0L
                 while (missing()) {
                     delay(500)
                     if (App.platform.isMetered) return@withContext
+                    val now = entry.bytes()
+                    idleMs = if (now == bytes) idleMs + 500 else 0
+                    if (idleMs >= STALLED_MS) return@withContext
+                    bytes = now
                 }
             }
         }

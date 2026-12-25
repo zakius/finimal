@@ -364,7 +364,10 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
             fetchOpening(
                 upcoming.id.toString(),
                 DesktopMedia.scratch,
-                buffered = { !mpv.buffering && mpv.duration > 0 && DesktopMedia.bufferedToEnd(item, mpv.position / mpv.duration) },
+                buffered = {
+                    val position = mpv.position / mpv.duration
+                    !mpv.buffering && mpv.duration > 0 && withContext(Dispatchers.IO) { DesktopMedia.bufferedToEnd(item, position) }
+                },
                 entryFor = { if (transcodes(it.mediaSources!!.first())) null else DesktopMedia.entryForNext(it, item) },
             )
         }

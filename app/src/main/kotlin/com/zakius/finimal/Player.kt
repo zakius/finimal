@@ -430,8 +430,9 @@ private fun Playback(
                 Media.scratch,
                 buffered = {
                     val state = player.playbackState
+                    val position = player.currentPosition.toDouble() / player.duration
                     (state == Player.STATE_READY || state == Player.STATE_ENDED) && player.duration > 0 &&
-                        Media.bufferedToEnd(cacheKey, player.currentPosition.toDouble() / player.duration)
+                        withContext(Dispatchers.IO) { Media.bufferedToEnd(cacheKey, position) }
                 },
                 entryFor = { if (playsDirectly(it)) Media.entryForNext(it, cacheKey) else null },
             )
