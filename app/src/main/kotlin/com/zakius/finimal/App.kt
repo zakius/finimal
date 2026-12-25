@@ -157,6 +157,7 @@ class AndroidApp : Application(), Platform, SingletonImageLoader.Factory, Config
                 ImageRequest.Builder(this)
                     .data(url)
                     .size(Size.ORIGINAL)
+                    .prefetch()
                     .networkCachePolicy(if (diskOnly) CachePolicy.DISABLED else CachePolicy.ENABLED)
                     .build()
             )

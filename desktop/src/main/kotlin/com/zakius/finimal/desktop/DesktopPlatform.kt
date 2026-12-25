@@ -8,6 +8,7 @@ import coil3.size.Size
 import com.zakius.finimal.App
 import com.zakius.finimal.JsonFileStore
 import com.zakius.finimal.Platform
+import com.zakius.finimal.prefetch
 import finimal.core.catching
 import java.awt.GraphicsEnvironment
 import java.io.File
@@ -97,6 +98,7 @@ object DesktopPlatform : Platform {
                 ImageRequest.Builder(ctx)
                     .data(url)
                     .size(Size.ORIGINAL)
+                    .prefetch()
                     .networkCachePolicy(if (diskOnly) CachePolicy.DISABLED else CachePolicy.ENABLED)
                     .build()
             )
