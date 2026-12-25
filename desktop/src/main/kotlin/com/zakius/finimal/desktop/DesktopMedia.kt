@@ -1,6 +1,8 @@
 package com.zakius.finimal.desktop
 
 import com.zakius.finimal.App
+import com.zakius.finimal.MAX_OPENING_BYTES
+import com.zakius.finimal.reachesEnd
 import com.zakius.finimal.scratchKey
 import finimal.core.CacheEntry
 import finimal.core.Scratch
@@ -70,6 +72,18 @@ object DesktopMedia {
         return (start + e.contiguous(start)) * duration / len
     }
 
+    /** Whether [item] can play from [position] (0 to 1) to its end without the network. */
+    fun bufferedToEnd(item: BaseItemDto, position: Double) = scratch.entry(scratchKey(item)).reachesEnd(position, BUFFER_MARGIN_BYTES)
+
+    /**
+     * The entry [next] will play from after [current], or null when the buffer limit has no room for both: leaving
+     * [current] would then evict what was fetched of [next].
+     */
+    fun entryForNext(next: BaseItemDto, current: BaseItemDto): Scratch.Entry? {
+        val room = limit(bufferBytes())
+        return if (lengthOf(current) + MAX_OPENING_BYTES <= room) entry(next) else null
+    }
+
     private fun freeBytes(): Long {
         val dir = scratch.dir
         dir.mkdirs()
@@ -86,14 +100,15 @@ object DesktopMedia {
             .forEach { scratch.delete(it) }
     }
 
+    private fun limit(bufferedBytes: Long) =
+        bufferLimit(App.prefs.cacheLimitGb * 1_000_000_000L, bufferedBytes, freeBytes(), scratch.dir.totalSpace)
+
     /** Deletes the oldest entries until within the buffer limit in Settings, keeping 2 GB or 5 % of the disk free, whichever is more. */
     fun evict() {
         val entries = scratch.keys().map { key ->
             val entry = scratch.entry(key)
             CacheEntry(key, entry.bytes(), entry.touched(), pinned = false)
         }
-        val maxBytes = App.prefs.cacheLimitGb * 1_000_000_000L
-        val limit = bufferLimit(maxBytes, entries.sumOf { it.bytes }, freeBytes(), scratch.dir.totalSpace)
-        evictionOrder(entries, limit, playing).forEach { scratch.delete(it) }
+        evictionOrder(entries, limit(entries.sumOf { it.bytes }), playing).forEach { scratch.delete(it) }
     }
 }

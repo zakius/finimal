@@ -158,7 +158,7 @@ private const val REPORT_INTERVAL_MS = 10_000L
 private const val RESUME_REWIND_MS = 5_000L
 private const val SEEK_MS_PER_WIDTH = 100_000f
 private const val SUBTITLE_WAIT_MS = 10_000L
-private const val BUFFER_BEHIND_BYTES = 32L * 1000 * 1000
+const val BUFFER_BEHIND_BYTES = 32L * 1000 * 1000
 
 private var sessionSpeed = 1f
 
@@ -357,6 +357,7 @@ private fun Playback(
     var startTicks by remember { mutableLongStateOf(0L) }
     var startedAt by remember { mutableLongStateOf(0L) }
     var seeked by remember { mutableStateOf(false) }
+    var seeks by remember { mutableIntStateOf(0) }
     // What the last progress report sent. Leaving paused at that spot is an idle stop (Server.reportStop).
     var reportedTicks by remember { mutableLongStateOf(-1L) }
     var resumedAt by remember { mutableStateOf<Long?>(null) }
@@ -417,6 +418,25 @@ private fun Playback(
         val upcoming = next ?: return@LaunchedEffect
         delay(2_000)
         AppCache.prefetchPlayable(upcoming.id.toString())
+    }
+
+    LaunchedEffect(player, next?.id) {
+        val upcoming = next ?: return@LaunchedEffect
+        if (!online || transcoding || localPlaylist != null) return@LaunchedEffect
+        // A seek starts this again, because it may need bytes that aren't on disk.
+        snapshotFlow { seeks }.collectLatest {
+            fetchOpening(
+                upcoming.id.toString(),
+                Media.scratch,
+                buffered = {
+                    val state = player.playbackState
+                    val position = player.currentPosition.toDouble() / player.duration
+                    (state == Player.STATE_READY || state == Player.STATE_ENDED) && player.duration > 0 &&
+                        withContext(Dispatchers.IO) { Media.bufferedToEnd(cacheKey, position) }
+                },
+                entryFor = { if (playsDirectly(it)) Media.entryForNext(it, cacheKey) else null },
+            )
+        }
     }
 
     LaunchedEffect(player) {
@@ -523,6 +543,7 @@ private fun Playback(
             override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                     seeked = true
+                    seeks++
                     report()
                 }
             }
