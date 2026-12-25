@@ -88,7 +88,7 @@ class Server {
     private val jellyfin = createJellyfin {
         clientInfo = ClientInfo("finimal", App.platform.versionName)
         App.platform.configure(this)
-        apiClientFactory = OkHttpFactory(App.http.newBuilder().addNetworkInterceptor { chain ->
+        apiClientFactory = OkHttpFactory(App.http.newBuilder().addNetworkInterceptor(closeErrorAnswers).addNetworkInterceptor { chain ->
             val response = chain.proceed(chain.request())
             // Not headers.getDate: its SimpleDateFormat loads every locale's calendar rules, 1.7 MB, on the first answer.
             val date = catching { DateTimeFormatter.RFC_1123_DATE_TIME.parse(response.header("Date")) }.getOrNull()
