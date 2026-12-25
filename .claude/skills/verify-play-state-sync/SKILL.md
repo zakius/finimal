@@ -71,19 +71,19 @@ The content the model was last confirmed against is in `covered.sha256` (written
 
 | Model | Code |
 | --- | --- |
-| `pending`, `Confirm` | `core/src/main/kotlin/finimal/core/PendingStore.kt`: `put`, `putAll`, `get`, `all`, `confirm` and `confirmAll` (lines 58, 77: remove only if still equal) |
+| `pending`, `Confirm` | `core/src/main/kotlin/finimal/core/PendingStore.kt`: `put`, `putAll`, `get`, `all`, `confirm` and `confirmAll` (lines 61, 80: remove only if still equal). `get` reads the map as last saved without the lock, so a change happens for it when its save ends |
 | `ShouldPush` | `core/src/main/kotlin/finimal/core/PlayState.kt`: `shouldPush` (lines 52-56) |
-| `Record`, `EditStamp`, `EditRecord` | `shared/src/commonMain/kotlin/com/zakius/finimal/Server.kt`: `recordOnDisk` (491), `record` (508), `recordAll` (521), `startOver` (548), `setPlayed` (563), `owner` (105), `now` (130) |
-| `ReportStamp`, `ReportRecord`, `ReportCheck`, `ReportSend`, `ReportConfirm`, `ReportRedate` | `Server.kt`: `reportProgress` (402-415), `report` (417-435), `reportStop` (437-479), `confirm` (554), `itemLock` (132-133); `PendingStore.kt`: `replace` (66-70) |
+| `Record`, `EditStamp`, `EditRecord` | `shared/src/commonMain/kotlin/com/zakius/finimal/Server.kt`: `recordOnDisk` (491), `record` (508), `recordAll` (521), `startOver` (550), `setPlayed` (565), `owner` (105), `now` (130) |
+| `ReportStamp`, `ReportRecord`, `ReportCheck`, `ReportSend`, `ReportConfirm`, `ReportRedate` | `Server.kt`: `reportProgress` (402-415), `report` (417-435), `reportStop` (437-479), `confirm` (556), `itemLock` (132-133); `PendingStore.kt`: `replace` (69-73) |
 | `IdleStop` | `Server.kt`: `reportStop` with `idle` (451-455, its failed stop at 467-470); `PlayState.kt`: `idleStop` (62-65) |
-| `FlushSnapshot`, `FlushFetch`, `FlushCheck`, `FlushSend`, `FlushConfirm` | `Server.kt`: `flush` (595-621: the `hasPendingWork` fast path and `recordVersion` coalescing), `runFlush` (628-631), `flushUnlessUnreachable` (634-650) and its `pushAll` (652-721), `userData` (292), the `flushing` Mutex (723) |
+| `FlushSnapshot`, `FlushFetch`, `FlushCheck`, `FlushSend`, `FlushConfirm` | `Server.kt`: `flush` (597-623: the `hasPendingWork` fast path and `recordVersion` coalescing), `runFlush` (630-633), `flushUnlessUnreachable` (636-652) and its `pushAll` (654-723), `userData` (292), the `flushing` Mutex (725) |
 | `Switch`, `cur` | `Server.kt`: `switchTo` (184-193), `login` and `logout` (under `synchronized(App)`); `shared/src/commonMain/kotlin/com/zakius/finimal/Platform.kt`: `App.pending` (142-161), `pendingLoadedEmpty` (164), `App.disk` (180) |
 | `StampOnDisk` | `record` and `recordAll` (512, 525) build the state inside their `App.disk` task, and `reportStop` (458-459) reads `now()` in its own, so a change recorded later always has the later date. FALSE: `reportProgress`, `startOver` and `setPlayed` read `now()` before the hop. |
 | `RedateNewer` | `report` (426-432): once the request returns, still under `itemLock`, a change recorded since the check is dated `now() + CLOCK_NOISE_MS` on `App.disk`. FALSE: it keeps its date, older than the report's arrival date. |
 | `UsesOwner` | `Owner` (`Server.kt` 101) in every report, flush and confirm (7639821). FALSE: `api`, `userId` and `App.pending` as they are at each step. |
 | `ReportRecheck` | `owner.pending.get(id) != state` in `report` (424) (7639821) |
-| `FlushRecheck` | `owner.pending.get(id) == local` in `pushAll` (677) (7639821) |
-| `FlushLock` | the flush's push under `itemLock(id)` (675), `reports` at 7639821, per item since 7cbbb32 |
+| `FlushRecheck` | `owner.pending.get(id) == local` in `pushAll` (679) (7639821) |
+| `FlushLock` | the flush's push under `itemLock(id)` (677), `reports` at 7639821, per item since 7cbbb32 |
 
 The server dates a progress or stop report on arrival (the comment at `Server.kt` 391), and the model gives each stored report a new date. Checked against Jellyfin 12.4.0 on the local test server: a progress report and a stop report each set LastPlayedDate to the time they arrived, replacing a date set before. A flush's push keeps the local LastPlayedDate.
 

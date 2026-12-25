@@ -3,12 +3,14 @@ package com.zakius.finimal.desktop
 import com.sun.net.httpserver.HttpServer
 import com.zakius.finimal.Account
 import com.zakius.finimal.App
+import com.zakius.finimal.Downloads
 import com.zakius.finimal.KeyValueStore
 import com.zakius.finimal.Platform
 import com.zakius.finimal.Server
 import com.zakius.finimal.unreachable
 import finimal.core.PlayState
 import java.io.File
+import java.lang.reflect.Proxy
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.UUID
@@ -57,11 +59,12 @@ class FlushTest {
         origin.stop(0)
     }
 
-    private fun usePlatform(dir: File) {
+    private fun usePlatform(dir: File, downloads: Downloads? = null) {
         val values = java.util.concurrent.ConcurrentHashMap<String, Any>()
         App.platform = object : Platform by DesktopPlatform {
             override val appFiles = dir
             override val appCache = dir
+            override val downloads = downloads
             override fun configure(options: JellyfinOptions.Builder) { options.deviceInfo = DeviceInfo("test", "test") }
             override fun scheduleHousekeeping() {}
             override val network get() = currentNetwork
@@ -206,6 +209,32 @@ class FlushTest {
             running.await()
             queued.await()
             assertTrue(pending.replace("-", "") in asks.last(), "the queued flush asked the server")
+        } finally {
+            dir.deleteRecursively()
+        }
+        Unit
+    }
+
+    @Test fun rowsChangeOnceTheStatesAreSavedAndBeforeTheDownloadRecordsAre() = runBlocking {
+        val dir = Files.createTempDirectory("flush-test").toFile()
+        val ids = List(3) { UUID.randomUUID().toString() }
+        var changesBefore = 0
+        val remembered = mutableListOf<String>()
+        // Stands in for Android's downloads, which write one synced file per remembered state.
+        val downloads = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(Downloads::class.java)) { _, method, args ->
+            check(method.name == "rememberState")
+            assertEquals(changesBefore + 1, App.localChangesCount, "the rows were told before the records are written")
+            val saved = dir.listFiles()!!.single { it.name.startsWith("pending-") }.readText()
+            for (id in ids) assertTrue(id in saved, "the states were saved before the rows were told")
+            remembered += args[0] as String
+            null
+        } as Downloads
+        usePlatform(dir, downloads)
+        answer.countDown()
+        try {
+            changesBefore = App.localChangesCount
+            Server().setPlayed(ids, true)
+            assertEquals(ids, remembered)
         } finally {
             dir.deleteRecursively()
         }
