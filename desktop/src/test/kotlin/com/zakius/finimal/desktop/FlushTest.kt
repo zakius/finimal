@@ -1,10 +1,12 @@
 package com.zakius.finimal.desktop
 
 import com.sun.net.httpserver.HttpServer
+import com.zakius.finimal.Account
 import com.zakius.finimal.App
 import com.zakius.finimal.KeyValueStore
 import com.zakius.finimal.Platform
 import com.zakius.finimal.Server
+import com.zakius.finimal.unreachable
 import finimal.core.PlayState
 import java.io.File
 import java.net.InetSocketAddress
@@ -16,10 +18,12 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -31,6 +35,8 @@ class FlushTest {
     private val asked = CountDownLatch(1)
     private val answer = CountDownLatch(1)
     private val asks = CopyOnWriteArrayList<String>()
+    @Volatile private var hangUp = false
+    @Volatile private var currentNetwork = "wifi"
     private val origin = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         executor = Executors.newCachedThreadPool()
         createContext("/") { exchange ->
@@ -39,8 +45,8 @@ class FlushTest {
                 asked.countDown()
                 answer.await(20, TimeUnit.SECONDS)
             }
-            // A failed request ends a flush and keeps its entries.
-            exchange.sendResponseHeaders(500, -1)
+            // A failed request ends a flush and keeps its entries. Hanging up is an unreachable server to the app.
+            if (!hangUp) exchange.sendResponseHeaders(500, -1)
             exchange.close()
         }
         start()
@@ -58,6 +64,7 @@ class FlushTest {
             override val appCache = dir
             override fun configure(options: JellyfinOptions.Builder) { options.deviceInfo = DeviceInfo("test", "test") }
             override fun scheduleHousekeeping() {}
+            override val network get() = currentNetwork
             override val store = object : KeyValueStore {
                 override fun get(key: String) = values[key]
                 override fun keys() = values.keys.toSet()
@@ -118,6 +125,88 @@ class FlushTest {
             assertTrue(stopped.replace("-", "") in asks.last(), "the second flush asked about the stopped item")
         } finally {
             saveStop.countDown()
+            dir.deleteRecursively()
+        }
+        Unit
+    }
+
+    @Test fun changesMadeWhileTheServerIsUnreachableFailTogetherAndStayPending() = runBlocking {
+        val dir = Files.createTempDirectory("flush-test").toFile()
+        usePlatform(dir)
+        hangUp = true
+        try {
+            val server = Server()
+            val ids = List(3) { UUID.randomUUID().toString() }
+            val marks = mutableListOf(async(Dispatchers.IO) { server.setPlayed(listOf(ids[0]), true) })
+            assertTrue(asked.await(10, TimeUnit.SECONDS))
+            for (id in ids.drop(1)) marks += async(Dispatchers.IO) { server.setPlayed(listOf(id), true) }
+            while (App.pending.all().size < 3) delay(10)
+            val list = async(Dispatchers.IO) { server.flush() }
+            delay(500) // All of them now wait for the first flush.
+            answer.countDown()
+            marks.awaitAll()
+            assertTrue(unreachable(list.await()!!))
+            assertFalse(asks.any { ask -> ids[1].replace("-", "") in ask || ids[2].replace("-", "") in ask }, "a waiting flush asked the dead server again")
+            assertEquals(ids.toSet(), App.pending.all().keys)
+
+            hangUp = false
+            val later = UUID.randomUUID().toString()
+            server.setPlayed(listOf(later), true)
+            for (id in ids + later) assertTrue(id.replace("-", "") in asks.last(), "the next flush asks about everything pending")
+        } finally {
+            dir.deleteRecursively()
+        }
+        Unit
+    }
+
+    @Test fun aRetryOnANewNetworkTriesTheServerItself() = runBlocking {
+        val dir = Files.createTempDirectory("flush-test").toFile()
+        usePlatform(dir)
+        hangUp = true
+        try {
+            val server = Server()
+            App.pending.put(UUID.randomUUID().toString(), PlayState(5, played = false, lastPlayedMs = 1))
+            val running = async(Dispatchers.IO) { server.flush() }
+            assertTrue(asked.await(10, TimeUnit.SECONDS))
+            currentNetwork = "mobile"
+            val retry = async(Dispatchers.IO) { server.flush() }
+            delay(500)
+            assertEquals(1, asks.size)
+            answer.countDown()
+            running.await()
+            retry.await()
+            assertEquals(2, asks.size, "the retry asked the server instead of taking the old network's failure")
+        } finally {
+            dir.deleteRecursively()
+        }
+        Unit
+    }
+
+    @Test fun aFlushForAnotherAccountTriesTheServerItself() = triesTheServerAfter { it.copy(userId = UUID.randomUUID().toString(), token = "other") }
+
+    @Test fun aFlushAfterLoggingInAgainTriesTheServerItself() = triesTheServerAfter { it.copy(token = "new") }
+
+    /** While a flush waits for an unreachable server, [login] takes over and its own flush queues up. */
+    private fun triesTheServerAfter(login: (Account) -> Account) = runBlocking {
+        val dir = Files.createTempDirectory("flush-test").toFile()
+        usePlatform(dir)
+        hangUp = true
+        try {
+            val server = Server()
+            App.pending.put(UUID.randomUUID().toString(), PlayState(5, played = false, lastPlayedMs = 1))
+            val running = async(Dispatchers.IO) { server.flush() }
+            assertTrue(asked.await(10, TimeUnit.SECONDS))
+            server.expire()
+            server.switchTo(login(App.prefs.accounts().last()))
+            val pending = UUID.randomUUID().toString()
+            App.pending.put(pending, PlayState(5, played = false, lastPlayedMs = 1))
+            val queued = async(Dispatchers.IO) { server.flush() }
+            delay(500)
+            answer.countDown()
+            running.await()
+            queued.await()
+            assertTrue(pending.replace("-", "") in asks.last(), "the queued flush asked the server")
+        } finally {
             dir.deleteRecursively()
         }
         Unit
