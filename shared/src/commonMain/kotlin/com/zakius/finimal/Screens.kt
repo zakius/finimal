@@ -1698,7 +1698,7 @@ private fun ItemInfoDialog(item: BaseItemDto, onDismiss: () -> Unit) {
     var loading by remember(item.id) { mutableStateOf(cachedFull == null) }
     LaunchedEffect(item.id) {
         if (full == null) {
-            full = catching { AppCache.fetchOrJoinItem(itemId, flushFirst = false) }.getOrNull() ?: item
+            full = catching { AppCache.fetchOrJoinItem(itemId, unsynced = false) }.getOrNull() ?: item
             loading = false
         }
     }
@@ -1876,7 +1876,7 @@ private fun DownloadRow(
                 }) { Text("Pause") }
                 Fill.PAUSED -> TextButton(onClick = {
                     scope.launch(Dispatchers.IO) {
-                        val fresh = catching { AppCache.fetchOrJoinItem(id, flushFirst = false) }.getOrDefault(d.item)
+                        val fresh = catching { AppCache.fetchOrJoinItem(id, unsynced = false) }.getOrDefault(d.item)
                         media.startDownload(fresh, d.auto)
                     }
                 }) { Text(if (d.failed) "Retry" else "Resume") }

@@ -65,7 +65,17 @@ fun idleStop(pending: PlayState?, positionTicks: Long, runtimeTicks: Long?): Pla
 }
 
 /**
- * The position to report. That is [positionTicks], unless in the first [GUARD_MS] after starting, with
+ * How far before its resume point playback may start, to begin at a keyframe. Showing the exact position means fetching
+ * and decoding the video from that keyframe on anyway. Where the last keyframe is further back, the start is exact.
+ */
+const val MAX_EARLY_START_MS = 10_000L
+
+/**
+ * The position to report. While playback that started at a keyframe has not reached [startTicks] yet, that is
+ * [startTicks]: otherwise opening an item and leaving at once would move its resume point back by up to
+ * [MAX_EARLY_START_MS] each time.
+ *
+ * Otherwise it is [positionTicks], unless in the first [GUARD_MS] after starting, with
  * no seek, it would move the resume point back below the resume minimum. A viewer never does that.
  * A player that reports before it has loaded does, as does a restored "start over", and then the
  * series would restart from the beginning.
@@ -74,7 +84,11 @@ object ResumeGuard {
     const val GUARD_MS = 30_000L
 
     fun position(startTicks: Long, positionTicks: Long, runtimeTicks: Long?, sinceStartMs: Long, seeked: Boolean): Long {
-        if (seeked || runtimeTicks == null || runtimeTicks <= 0 || sinceStartMs > GUARD_MS) return positionTicks
+        if (seeked) return positionTicks
+        val earliestTicks = startTicks - MAX_EARLY_START_MS * TICKS_PER_MS
+        // Not limited to GUARD_MS: on a slow connection or at a low speed it can take longer to get there.
+        if (positionTicks in earliestTicks..startTicks) return startTicks
+        if (runtimeTicks == null || runtimeTicks <= 0 || sinceStartMs > GUARD_MS) return positionTicks
         val min = runtimeTicks * ResumeRules.MIN_RESUME_PCT / 100
         return if (startTicks > min && positionTicks < min) startTicks else positionTicks
     }

@@ -240,4 +240,35 @@ class FlushTest {
         }
         Unit
     }
+
+    @Test fun aSecondRefusedRequestKeepsTheNameTheLoginShows() {
+        val dir = Files.createTempDirectory("flush-test").toFile()
+        usePlatform(dir)
+        try {
+            val server = Server()
+            server.expire()
+            server.expire()
+            assertEquals("Viewer", App.expiredUserName)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun twoRequestsRefusedAtOnceKeepTheNameTheLoginShows() {
+        val dir = Files.createTempDirectory("flush-test").toFile()
+        usePlatform(dir)
+        try {
+            val server = Server()
+            val second = Thread { server.expire() }
+            synchronized(App) {
+                second.start()
+                while (second.state != Thread.State.BLOCKED) Thread.sleep(1)
+                server.expire()
+            }
+            second.join()
+            assertEquals("Viewer", App.expiredUserName)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
