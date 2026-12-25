@@ -15,6 +15,7 @@ import kotlin.concurrent.thread
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 
 /** The server refused the request. Only a 5xx, or a 401 from a stale token, is worth retrying. */
 class HttpStatus(val code: Int) : IOException("HTTP $code")
@@ -30,11 +31,14 @@ private const val TRASH_PREFIX = ".deleting-"
 /** How long fetched bytes may wait in memory before they go to the part, where readers find them. */
 private const val FLUSH_NANOS = 5_000_000L
 
+/** The first [bytes] of [chunk], left in its part by a broken connection. [version] tells which file on the server they came from. */
+private class KeptPart(val chunk: Int, val bytes: Long, val version: String)
+
 /**
  * Server files kept on disk in fixed-size chunks. Streaming and downloads share them, so bytes fetched by one are
  * read by the other. Each entry is a folder per file version (its key) holding a `length` file, the whole chunks
  * `0`, `1`, and so on, and `<n>.part` for a chunk being written or synced. A chunk file appears only after all of it
- * is on disk and synced, so a crash leaves at worst two `.part` files, which are fetched again.
+ * is on disk and synced, so a crash leaves at worst three `.part` files, which are fetched again.
  *
  * One filler thread per entry fetches what its open [Demand]s ask for. It hands each whole chunk to a thread that
  * syncs and renames it, and fetches the next one meanwhile. Readers never fetch. They wait for the filler and read the
@@ -126,6 +130,10 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
         private var presentCount = 0
         private var writing = -1
         private var written = 0L
+        /** The [KeptPart.version] of the bytes being written, or null if they can't be continued by a later request. */
+        private var writingVersion: String? = null
+        /** Never the chunk in [writing] or [syncing]. Readers don't see it until [fetch] continues it. */
+        private var kept: KeptPart? = null
         /** A whole chunk that [store] is syncing; its bytes are still in its part. */
         private var syncing = -1
         private var syncFailure: IOException? = null
@@ -137,7 +145,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
         private var call: Call? = null
         /** The last failure, until a request works again. */
         private var error: IOException? = null
-        /** Failures in a row without a whole chunk fetched between them; sets how long [backOff] waits. */
+        /** Failures in a row without any lasting bytes fetched between them; sets how long [backOff] waits. */
         private var failures = 0
         private var fatal = false
         private var lowSpace = false
@@ -384,24 +392,29 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
 
         /**
          * Fills the whole file, reporting bytes on disk and the total length. A fatal failure throws at once. A passing
-         * one, such as a network error, throws only after [stallMs] go by without a new chunk. Interruptible.
+         * one, such as a network error, throws only after [stallMs] go by without new bytes. Interruptible.
          */
         fun download(stallMs: Long = 60_000, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
             demand(0, Long.MAX_VALUE, Priority.DOWNLOAD).use {
                 var lastBytes = -1L
+                var mostHeld = -1L
                 var lastProgress = System.currentTimeMillis()
                 while (true) {
-                    val (bytes, total) = synchronized(this) {
+                    val (bytes, held, total) = synchronized(this) {
                         if (complete) return
                         if (gone) throw InterruptedIOException("closed")
                         if (fatal) throw error!!
                         if (lowSpace) throw StorageError(IOException("storage full"))
-                        bytes() to length
+                        Triple(bytes(), bytes() + maxOf(written, kept?.bytes ?: 0L), length)
                     }
                     val now = System.currentTimeMillis()
+                    // On a slow link one chunk can take longer than stallMs. Bytes fetched again after they were lost don't count.
+                    if (held > mostHeld) {
+                        mostHeld = held
+                        lastProgress = now
+                    }
                     if (bytes != lastBytes) {
                         lastBytes = bytes
-                        lastProgress = now
                         onProgress(bytes, total)
                     }
                     synchronized(this) {
@@ -509,6 +522,22 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
             written = 0
         }
 
+        /** Ends the part a broken connection was writing, but leaves its bytes for [fetch] to continue. */
+        private fun keepPart() {
+            val version = writingVersion
+            if (gone || writing < 0 || written == 0L || version == null) return dropPart()
+            dropKept()
+            kept = KeptPart(writing, written, version)
+            writing = -1
+            written = 0
+        }
+
+        private fun dropKept() {
+            val part = kept ?: return
+            kept = null
+            if (!gone) partFile(part.chunk).delete()
+        }
+
         private fun fail(e: IOException) = synchronized(this) {
             error = e
             fatal = true
@@ -518,7 +547,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
 
         private fun backOff(e: IOException) = synchronized(this) {
             error = e
-            dropPart() // A reader waiting for more of it would sleep through the wait instead of failing.
+            keepPart() // It must stop being the chunk being written, or a reader waiting for more of it would sleep through the wait instead of failing.
             val attempt = failures++
             notifyWaiters()
             if (!gone && demands.isNotEmpty()) {
@@ -560,8 +589,16 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
             touch()
         }
 
+        /** Changes when the file on the server does; null if the server doesn't tell. Jellyfin sends only Last-Modified. */
+        private fun fileVersion(r: Response): String? {
+            val etag = r.header("ETag")
+            // A weak ETag may stay the same when bytes change.
+            return if (etag != null && !etag.startsWith("W/")) etag else r.header("Last-Modified")
+        }
+
         private fun fetch(start: Int) {
-            val from = start.toLong() * chunkSize
+            val resume = synchronized(this) { kept?.takeIf { part -> part.chunk == start } }
+            val from = start.toLong() * chunkSize + (resume?.bytes ?: 0L)
             val c = synchronized(this) {
                 val request = Request.Builder().url(url!!()).header("Range", "bytes=$from-").build()
                 val newCall = http.newCall(request)
@@ -576,6 +613,13 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                     !ranged -> 0L
                     range == null -> null
                     else -> range.substringAfter("bytes ").substringBefore('-').toLongOrNull()
+                }
+                val version = if (ranged) fileVersion(r) else null
+                // The file may have been replaced since, or the part removed. The next request starts at the chunk.
+                // If-Range would make the server send a replaced file from byte 0 instead.
+                if (resume != null && ranged && (begin != from || version != resume.version || partFile(start).length() != resume.bytes)) {
+                    synchronized(this) { dropKept() }
+                    return
                 }
                 val expectedBegin = if (ranged) from else 0L
                 if (begin != expectedBegin) throw IOException("unexpected range $range")
@@ -615,10 +659,13 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                         when {
                             present[i] -> null
                             next == i -> {
+                                val resumed = resume != null && pos == from
                                 writing = i
-                                written = 0
+                                written = if (resumed) resume.bytes else 0
+                                writingVersion = version
+                                if (kept?.chunk == i) kept = null
                                 try {
-                                    FileOutputStream(partFile(i))
+                                    FileOutputStream(partFile(i), resumed)
                                 } catch (e: IOException) {
                                     throw StorageError(e)
                                 }
@@ -655,6 +702,7 @@ class Scratch(val dir: File, private val http: OkHttpClient, val chunkSize: Int 
                             }
                             synchronized(this) {
                                 written += filled
+                                if (version != null) failures = 0
                                 // Only readers care about part of a chunk; download() would wake for nothing.
                                 if (waitingReaders > 0) notifyWaiters()
                                 if (target() != i) return
