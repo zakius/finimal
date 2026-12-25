@@ -23,7 +23,8 @@ run_of() {
 
 git push origin main
 tools/watch-run.sh "$(run_of main)"
-git tag "v$version" "$sha" 2>/dev/null || [[ "$(git rev-parse "v$version^{commit}")" == "$sha" ]] || { echo "v$version already tags another commit." >&2; exit 1; }
-git push origin "v$version"
+# Straight to origin: a fetch with fetch.pruneTags in another worktree deletes a tag that is only local. Fails if
+# v$version already tags another commit there.
+git push origin "$sha:refs/tags/v$version"
 tools/watch-run.sh "$(run_of "v$version")"
 gh release view "v$version" --json url --jq .url
