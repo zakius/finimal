@@ -152,6 +152,8 @@ class AndroidApp : Application(), Platform, SingletonImageLoader.Factory, Config
     override fun clearBuffer() = Media.clearBuffer()
     override val isMetered: Boolean
         get() = catching { getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true }.getOrDefault(false)
+    override val network: Any?
+        get() = catching { getSystemService(ConnectivityManager::class.java)?.activeNetwork }.getOrNull()
     /** The images being prefetched. Two prefetches at once ask for the same posters, and Coil would decode them twice. */
     private val prefetching = ConcurrentHashMap.newKeySet<String>()
 
