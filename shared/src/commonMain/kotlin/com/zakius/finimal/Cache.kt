@@ -57,6 +57,9 @@ object AppCache {
     private val lists = object : LinkedHashMap<List<Any?>, ListEntry>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<List<Any?>, ListEntry>) = size > 64
     }
+    // Apart from the rest, so that a tour of the series, four lists each, doesn't push out a library, the slowest list to get.
+    private val libraryViews = HashMap<List<Any?>, ListEntry>()
+    private fun isLibraryView(key: List<Any?>) = key.size == 6 && key[5] == ""
     private val items = object : LinkedHashMap<List<Any?>, ItemEntry>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<List<Any?>, ItemEntry>) = size > 64
     }
@@ -84,7 +87,7 @@ object AppCache {
         return listOf(base, user, id)
     }
 
-    fun getList(key: List<Any?>): ListEntry? = synchronized(lock) { lists[key] }
+    fun getList(key: List<Any?>): ListEntry? = synchronized(lock) { if (isLibraryView(key)) libraryViews[key] else lists[key] }
 
     fun putList(
         key: List<Any?>,
@@ -97,9 +100,10 @@ object AppCache {
         // Grouped before taking the lock, which the UI thread waits for.
         val bySeason = if (key.size == 4 && key[3] == "episodes") list.groupBy { it.seasonId } else emptyMap()
         synchronized(lock) {
-            val existing = lists[key]
+            val target = if (isLibraryView(key)) libraryViews else lists
+            val existing = target[key]
             if (!fromNetwork && existing != null && existing.fromNetwork) return
-            lists[key] = ListEntry(list, fromNetwork, fetchedAtMs, localChanges, digest)
+            target[key] = ListEntry(list, fromNetwork, fetchedAtMs, localChanges, digest)
             for ((seasonId, eps) in bySeason) {
                 if (seasonId == null) continue
                 val seasonKey = listOf(key[0], key[1], seasonId.toString())
@@ -110,6 +114,17 @@ object AppCache {
         }
     }
 
+    /**
+     * [fetched], with every item that is already in [shown] or in another view of the same library replaced by that object:
+     * each sort and filter of a library then costs a list of references, not another copy of every item. Slow for a big
+     * library, so not for the UI thread.
+     */
+    fun shareItems(key: List<Any?>, shown: List<BaseItemDto>?, fetched: List<BaseItemDto>): List<BaseItemDto> {
+        val others = synchronized(lock) { libraryViews.filterKeys { k -> k != key && k.take(3) == key.take(3) }.values }
+        val fullest = others.maxWithOrNull(compareBy({ it.items.size }, { it.fetchedAtMs }))
+        return keepUnchanged(shown, keepUnchanged(fullest?.items, fetched))
+    }
+
     /** True when [entry] was just fetched from the network with no local state changes or pending sync since. */
     fun isListFresh(entry: ListEntry, maxAgeMs: Long = 5_000L): Boolean =
         entry.fromNetwork &&
@@ -118,8 +133,8 @@ object AppCache {
             !App.server.hasPendingWork()
 
     /**
-     * Derives a library view (different sort, unplayed filter, or in-library search) synchronously from an already
-     * cached unfiltered copy of the same library, giving 0 ms UI feedback while the authoritative server fetch runs.
+     * Derives a library view (different sort, unplayed filter, or in-library search) from an already cached unfiltered copy
+     * of the same library, to show while the authoritative server fetch runs. Takes several frames for a big library.
      */
     fun deriveLibraryList(
         baseUrl: String?,
@@ -131,8 +146,8 @@ object AppCache {
     ): List<BaseItemDto>? {
         val source: List<BaseItemDto> = synchronized(lock) {
             var best: ListEntry? = null
-            for ((k, v) in lists) {
-                if (k.size == 6 && k[0] == baseUrl && k[1] == userId && k[2] == libraryId && k[4] == false && k[5] == "") {
+            for ((k, v) in libraryViews) {
+                if (k[0] == baseUrl && k[1] == userId && k[2] == libraryId && k[4] == false) {
                     if (best == null || (v.fromNetwork && !best.fromNetwork) || (v.fromNetwork == best.fromNetwork && v.fetchedAtMs > best.fetchedAtMs)) {
                         best = v
                     }
@@ -337,10 +352,11 @@ object AppCache {
             running?.answer?.cancel()
             val answer = App.platform.scope.async(Dispatchers.IO) {
                 val fetched = App.server.answer(null, fetch)
+                val shared = shareItems(key, shown = null, fetched.items)
                 // The account may have changed since the screen made [key], also just before this request.
                 val sameAccount = synchronized(lock) {
                     val same = generation.get() == gen && key.take(2) == listKey()
-                    if (same) putList(key, fetched.items, fromNetwork = true, localChanges = localChanges, digest = fetched.digest)
+                    if (same) putList(key, shared, fromNetwork = true, localChanges = localChanges, digest = fetched.digest)
                     same
                 }
                 if (sameAccount) ListSnapshots.write(key, fetched)
@@ -375,9 +391,11 @@ object AppCache {
                 val unplayed = App.prefs.libraryUnplayed(id)
                 val cacheKey = listOf(base, user, id, sort, unplayed, "")
                 val existing = getList(cacheKey)
-                val list = existing?.items ?: ListSnapshots.read(cacheKey)?.also { disk ->
-                    if (generation.get() == gen) putList(cacheKey, disk.items, fromNetwork = false, digest = disk.digest)
-                }?.items
+                val list = existing?.items ?: ListSnapshots.read(cacheKey)?.let { disk ->
+                    val shared = shareItems(cacheKey, shown = null, disk.items)
+                    if (generation.get() == gen) putList(cacheKey, shared, fromNetwork = false, digest = disk.digest)
+                    shared
+                }
                 if (list == null) continue
                 if (index == 0) {
                     // The likeliest library to open: its posters don't wait for the other lists to be read.
@@ -415,7 +433,7 @@ object AppCache {
                 val answer = prefetchList(cacheKey, existing, changes) { api -> items(id, sort, unplayed, "", api) }.await().getOrNull()
                     ?: return@launchSpeculative
                 if (generation.get() != gen || App.localChangesCount != changes) return@launchSpeculative
-                val list = answer.items
+                val list = shareItems(cacheKey, getList(cacheKey)?.items, answer.items)
                 putList(cacheKey, list, fromNetwork = true, localChanges = changes, digest = answer.digest)
                 ListSnapshots.write(cacheKey, answer)
                 if (index == 0) {
@@ -512,6 +530,7 @@ object AppCache {
         generation.incrementAndGet()
         synchronized(lock) {
             lists.clear()
+            libraryViews.clear()
             items.clear()
             segments.clear()
             firstList?.answer?.cancel()
