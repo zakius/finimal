@@ -307,6 +307,7 @@ class FirstPageTest {
         whole.release()
         waitUntil("whole list") { cached() != null }
         assertEquals(films, cached()!!.items)
+        assertEquals(1, page.requests.get(), "the page is not asked for again after the push")
     }
 
     @Test fun nothingIsAskedForBeforePendingProgressIsPushed() {

@@ -2,6 +2,8 @@ package finimal.core
 
 import java.io.File
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -74,6 +76,17 @@ class CoreTest {
         assertEquals(b, reloaded.get("x"))
         reloaded.confirm("x", b)
         assertNull(PendingStore(f).get("x"))
+    }
+
+    @Test fun aListRowReadsAStateWithoutWaitingForASave() {
+        val f = File.createTempFile("pending", ".json")
+        f.delete()
+        f.deleteOnExit()
+        val store = PendingStore(f)
+        store.put("x", PlayState(1, false, 1))
+        // A save holds the store's lock until its bytes are on disk.
+        val read = synchronized(store) { CompletableFuture.supplyAsync { store.get("x") }.get(10, TimeUnit.SECONDS) }
+        assertEquals(PlayState(1, false, 1), read)
     }
 
     private fun ep(id: String, played: Boolean = false, at: Long? = null) =
