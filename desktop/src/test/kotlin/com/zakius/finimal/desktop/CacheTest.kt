@@ -286,6 +286,37 @@ class CacheTest {
         assertEquals(listOf(a), keepUnchanged(shown, listOf(a.copy())))
     }
 
+    @Test fun viewsOfOneLibraryShareEqualItems() {
+        fun view(sort: Sort, unplayed: Boolean = false, library: String = "lib") = listOf("base", "user", library, sort, unplayed, "")
+        val a = movie("A")
+        val b = movie("B")
+        val c = movie("C")
+        AppCache.putList(view(Sort.NAME), listOf(a, b, c), true, 0)
+        AppCache.putList(view(Sort.NAME, unplayed = true), listOf(a.copy()), true, 0)
+
+        val changed = b.copy(name = "B2")
+        val added = AppCache.shareItems(view(Sort.ADDED), shown = null, listOf(c.copy(), changed, a.copy()))
+        assertEquals(listOf(c, changed, a), added)
+        assertSame(c, added[0])
+        assertSame(changed, added[1])
+        assertSame(a, added[2])
+
+        val onScreen = listOf(c.copy(), a.copy())
+        assertSame(onScreen, AppCache.shareItems(view(Sort.ADDED), onScreen, listOf(c.copy(), a.copy())), "nothing is drawn again")
+        val elsewhere = a.copy()
+        assertSame(elsewhere, AppCache.shareItems(view(Sort.NAME, library = "other"), null, listOf(elsewhere)).single())
+    }
+
+    @Test fun aLibraryStaysInMemoryWhileManySeriesAreLoaded() {
+        val library = listOf("base", "user", "lib", Sort.NAME, false, "")
+        AppCache.putList(library, listOf(movie("A")), true, 0)
+        repeat(100) { i -> AppCache.putList(listOf("base", "user", "series-$i"), listOf(movie("Season 1")), true, 0) }
+        assertNotNull(AppCache.getList(library))
+        assertNull(AppCache.getList(listOf("base", "user", "series-0")))
+        AppCache.clear()
+        assertNull(AppCache.getList(library))
+    }
+
     @Test fun imageUrlsAreTheOnesTheSdkMakes() {
         useTempPlatform()
         App.prefs.baseUrl = "https://example.test/jellyfin"

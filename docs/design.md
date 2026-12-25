@@ -172,7 +172,8 @@ Rules:
 
 ## Smooth frames
 
-- Keep work that grows with the size of a library off the UI thread. A refresh is compared with the shown list on another thread and keeps the objects of unchanged items (`keepUnchanged`), so only changed rows are drawn again. Changing the sort is the exception: the cached list is sorted at once, so the new order shows without a blank frame.
+- Keep work that grows with the size of a library off the UI thread. A refresh is compared with the shown list on another thread and keeps the objects of unchanged items (`keepUnchanged`), so only changed rows are drawn again. Changing the sort: the chip changes at once. A library of up to 2,000 titles is sorted in that same frame. In a bigger one the grid keeps the order before, at its place, until the cached list is sorted, so there is never a blank frame.
+- The views of a library (each sort, with and without "unplayed only") share the objects of equal items (`AppCache.shareItems`). A copy per view made every full garbage collection, which stops the whole app, longer.
 - A just opened poster grid fills over a few frames (`rememberGridFill`): a wide window holds 60 posters, and the first row shows sooner when the rest follow.
 - Compose has no list prefetch on the desktop. `ListPrefetch` supplies one, so rows are composed between frames instead of in the frame that scrolls them in.
 - Measuring: `tools/gradle-in-container.sh :desktop:frameBench` drives the real screens against a fake server with 2,000 movies and prints the longest single piece of UI-thread work of each action, in CPU time, so a busy machine doesn't skew it.

@@ -35,6 +35,7 @@ import finimal.core.PlayState
 import finimal.core.catching
 import java.net.InetSocketAddress
 import java.nio.file.Files
+import java.time.LocalDateTime
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -63,11 +64,12 @@ import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemDtoQueryResult
 import org.jellyfin.sdk.model.api.BaseItemKind
 
-/** A library opened with nothing saved: its first 100 films show while the whole list is still loading. */
+/** What a library's grid shows while the server is still answering. */
 class FirstPageTest {
     private val library = UUID.randomUUID().toString()
     private val films = List(300) { i ->
-        BaseItemDto(id = UUID(1, i.toLong()), type = BaseItemKind.MOVIE, name = "Film ${1000 + i}", sortName = "film ${1000 + i}")
+        BaseItemDto(id = UUID(1, i.toLong()), type = BaseItemKind.MOVIE, name = "Film ${1000 + i}", sortName = "film ${1000 + i}",
+            dateCreated = LocalDateTime.of(2020, 1, 1, 0, 0).plusDays(i.toLong()))
     }
 
     /** An answer the server holds back until [release]. */
@@ -89,6 +91,7 @@ class FirstPageTest {
     }
     @Volatile private var page = Held(films.take(100))
     @Volatile private var whole = Held(films)
+    private val byAdded = Held(films.reversed())
     private val playStates = Held(emptyList())
 
     private val origin = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
@@ -103,6 +106,7 @@ class FirstPageTest {
             val held = when {
                 "ids=" in query -> playStates
                 "limit=" in query -> page
+                "sortBy=DateCreated" in query -> byAdded
                 else -> whole
             }
             val status = held.await()
@@ -158,7 +162,7 @@ class FirstPageTest {
     )
 
     @AfterTest fun stop() {
-        for (held in listOf(page, whole, playStates)) held.release()
+        for (held in listOf(page, whole, byAdded, playStates)) held.release()
         ui {
             scene.close()
             recomposer.close()
@@ -188,6 +192,7 @@ class FirstPageTest {
     private fun placed(): Map<String, Float> = ui {
         val out = LinkedHashMap<String, Float>()
         fun walk(node: SemanticsNode) {
+            if (!node.layoutInfo.isPlaced) return // Scrolled away, and kept by the grid for reuse.
             if (node.boundsInRoot.height > 0) node.config.getOrNull(SemanticsProperties.Text)?.forEach { out[it.text] = node.positionInRoot.y }
             node.children.forEach(::walk)
         }
@@ -449,5 +454,27 @@ class FirstPageTest {
         whole.release(status = 500)
         waitUntil("reason") { texts().any { "Showing only the first 100" in it } }
         assertEquals(1, whole.requests.get())
+    }
+
+    @Test fun aNewSortOfABigLibraryShowsWithoutABlankFrame() {
+        val many = List(5_000) { i ->
+            films[0].copy(id = UUID(2, i.toLong()), name = "Film ${10_000 + i}", dateCreated = films[0].dateCreated!!.plusHours(i.toLong()))
+        }
+        whole = Held(many)
+        open()
+        whole.release()
+        waitUntil("whole list") { "Film 10000" in filmsShown() }
+        repeat(20) { wheel(10f) }
+        repeat(100) { frame() } // The wheel's scroll glides on for a moment.
+        val before = placed().filter { (text, top) -> text.startsWith("Film ") && top > 0 }
+        assertFalse("Film 10000" in before)
+        click(Sort.ADDED.label)
+        // The server holds its answer back, so this is the order worked out here.
+        waitUntil("order by date added") {
+            val now = placed()
+            assertTrue("Film 14999" in now || before.all { (film, top) -> now[film] == top }, "neither order: $now, before: $before")
+            "Film 14999" in now
+        }
+        assertNull(AppCache.getList(AppCache.listKey(library, Sort.ADDED, false, "")))
     }
 }
