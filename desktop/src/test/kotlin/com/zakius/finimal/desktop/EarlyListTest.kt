@@ -44,7 +44,12 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.swing.Swing
 import org.jellyfin.sdk.JellyfinOptions
 import org.jellyfin.sdk.api.client.util.ApiSerializer
@@ -66,6 +71,7 @@ class EarlyListTest {
     @Volatile private var firstListStatus = 200
     private val values = ConcurrentHashMap<String, Any>()
     private val dir = Files.createTempDirectory("early-list-test").toFile()
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private fun answer(played: Boolean): ByteArray {
         val items = ids.mapIndexed { i, id ->
@@ -120,6 +126,7 @@ class EarlyListTest {
         App.platform = object : Platform by DesktopPlatform {
             override val appFiles = dir
             override val appCache = dir
+            override val scope = appScope
             override val isMetered = true // No prefetches among the counted requests.
             override fun prefetchImages(urls: List<String>, diskOnly: Boolean) {}
             override fun configure(options: JellyfinOptions.Builder) { options.deviceInfo = DeviceInfo("test", "test") }
@@ -162,6 +169,8 @@ class EarlyListTest {
         secondList.countDown()
         ui { scene?.close() }
         web.stop(0)
+        // A list is saved after it shows; a save still running would land in the next test's folder.
+        runBlocking { appScope.coroutineContext.job.cancelAndJoin() }
         dir.deleteRecursively()
     }
 
