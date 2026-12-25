@@ -2,6 +2,7 @@ package com.zakius.finimal
 
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.locks.LockSupport
 import kotlin.concurrent.thread
 import kotlin.math.abs
@@ -10,8 +11,8 @@ import okhttp3.ConnectionPool
 import okhttp3.EventListener
 
 /**
- * Servers close an idle connection themselves, nginx after 75 s and Jellyfin after 130 s. Past this limit the next
- * request would need a new connection anyway, except in the last 10 s before Jellyfin's own limit.
+ * Servers close an idle connection themselves, by default nginx after 75 s, Jellyfin after 130 s, Traefik after 180 s
+ * and Caddy after 5 min. Between this limit and the server's own, the next request pays for a new connection.
  */
 const val IDLE_CONNECTION_MS = 120_000L
 
@@ -34,10 +35,11 @@ class ForgottenConnections(
         lastCall = now
     }
 
-    // All timeouts are InterruptedIOExceptions, and so is a read on an interrupted thread, which okio names "interrupted".
-    // A cancelled call, such as a poster scrolled past, fails with another exception.
+    // Connect, read and write timeouts are SocketTimeoutExceptions, and a call timeout is an InterruptedIOException named
+    // "timeout". A read on an interrupted thread, such as a list left behind or a seek, is an InterruptedIOException too,
+    // named "interrupted" on HTTP/1.1 and nothing on HTTP/2.
     override fun callFailed(call: Call, ioe: IOException) {
-        if (ioe is InterruptedIOException && ioe.message != "interrupted") dropIdle()
+        if (ioe is SocketTimeoutException || (ioe is InterruptedIOException && ioe.message == "timeout")) dropIdle()
     }
 
     /**
