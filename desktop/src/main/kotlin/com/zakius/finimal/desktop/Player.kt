@@ -628,14 +628,14 @@ private fun VideoSurface(
     val step = prefs.doubleTapSeconds * 1000L
     val chapters = remember(item) { chapters(item) }
     val chapterStarts = remember(chapters) { chapters.map { it.startMs } }
-    fun currentPositionMs() = (mpv.position * 1000).toLong()
+    fun skipOriginMs() = (mpv.skipOrigin() * 1000).toLong()
     fun currentDurationMs() = (mpv.duration * 1000).toLong()
     fun clamp(ms: Long): Long {
         val d = currentDurationMs()
         return if (d > 0) ms.coerceIn(0, d) else ms.coerceAtLeast(0)
     }
     fun seekBy(ms: Long) {
-        onSeek(clamp(currentPositionMs() + ms), true)
+        onSeek(clamp(skipOriginMs() + ms), true)
         val sign = if (ms > 0) "+" else "−"
         overlay = sign + "${kotlin.math.abs(ms) / 1000}s"
     }
@@ -714,7 +714,7 @@ private fun VideoSurface(
                     true
                 }
                 java.awt.event.KeyEvent.VK_PAGE_UP, java.awt.event.KeyEvent.VK_PAGE_DOWN -> {
-                    val ms = chapterSeek(chapterStarts, currentPositionMs(), forward = e.keyCode == java.awt.event.KeyEvent.VK_PAGE_DOWN)
+                    val ms = chapterSeek(chapterStarts, skipOriginMs(), forward = e.keyCode == java.awt.event.KeyEvent.VK_PAGE_DOWN)
                     if (ms != null) {
                         onSeek(ms, true)
                         val chapter = chapters.first { it.startMs == ms }

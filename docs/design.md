@@ -78,7 +78,7 @@ Libraries → poster grid → series → seasons → episodes. A series with one
   - Vertical swipe on the side zones: brightness and volume. Which side controls which is a setting.
   - Swipe down in the center zone exits fullscreen.
   - Horizontal swipe seeks.
-  - Double-tap skips ±N s. N is the "skip step" setting, shared with the on-screen rewind and forward buttons.
+  - Double-tap skips ±N s. Skips add up: one made while a seek still runs counts from where that seek goes. N is the "skip step" setting, shared with the on-screen rewind and forward buttons.
   - Pinch switches between fit and crop.
   - Press and hold plays at 2x until release; the chosen speed comes back after.
 - Audio and subtitle choices are remembered per series, as languages. With nothing remembered, subtitles start as the server's default, which follows the account's subtitle settings in Jellyfin. With a remembered language, they start as the server's default when it is in that language, else that language's first track that isn't forced (forced tracks carry only signs and songs).
