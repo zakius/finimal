@@ -36,6 +36,7 @@ class FlushTest {
     private val answer = CountDownLatch(1)
     private val asks = CopyOnWriteArrayList<String>()
     @Volatile private var hangUp = false
+    @Volatile private var currentNetwork = "wifi"
     private val origin = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         executor = Executors.newCachedThreadPool()
         createContext("/") { exchange ->
@@ -63,6 +64,7 @@ class FlushTest {
             override val appCache = dir
             override fun configure(options: JellyfinOptions.Builder) { options.deviceInfo = DeviceInfo("test", "test") }
             override fun scheduleHousekeeping() {}
+            override val network get() = currentNetwork
             override val store = object : KeyValueStore {
                 override fun get(key: String) = values[key]
                 override fun keys() = values.keys.toSet()
@@ -151,6 +153,29 @@ class FlushTest {
             val later = UUID.randomUUID().toString()
             server.setPlayed(listOf(later), true)
             for (id in ids + later) assertTrue(id.replace("-", "") in asks.last(), "the next flush asks about everything pending")
+        } finally {
+            dir.deleteRecursively()
+        }
+        Unit
+    }
+
+    @Test fun aRetryOnANewNetworkTriesTheServerItself() = runBlocking {
+        val dir = Files.createTempDirectory("flush-test").toFile()
+        usePlatform(dir)
+        hangUp = true
+        try {
+            val server = Server()
+            App.pending.put(UUID.randomUUID().toString(), PlayState(5, played = false, lastPlayedMs = 1))
+            val running = async(Dispatchers.IO) { server.flush() }
+            assertTrue(asked.await(10, TimeUnit.SECONDS))
+            currentNetwork = "mobile"
+            val retry = async(Dispatchers.IO) { server.flush() }
+            delay(500)
+            assertEquals(1, asks.size)
+            answer.countDown()
+            running.await()
+            retry.await()
+            assertEquals(2, asks.size, "the retry asked the server instead of taking the old network's failure")
         } finally {
             dir.deleteRecursively()
         }

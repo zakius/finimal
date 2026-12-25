@@ -575,7 +575,8 @@ class Server {
     }
 
     private val flushSyncLock = Any()
-    private var activeFlush: Pair<Long, Deferred<Throwable?>>? = null
+    private class ActiveFlush(val version: Long, val network: Any?, val result: Deferred<Throwable?>)
+    private var activeFlush: ActiveFlush? = null
 
     /**
      * Pushes pending states; the newer LastPlayedDate wins. One failing item doesn't hold up the
@@ -585,10 +586,11 @@ class Server {
      *
      * Fast-paths to null when nothing is pending or queued on [App.disk], and coalesces concurrent
      * callers when no new local state was recorded or queued since the running flush started.
+     * A caller on another network doesn't join, because the running flush may hang on a connection of the old one.
      *
      * A flush that was already waiting for the running one when that found the server unreachable returns the same
      * failure, so changes made during an outage don't time out one after another. Its states stay pending, and a flush
-     * asked for after the failure tries the server again.
+     * asked for after the failure, or on another network, tries the server again.
      */
     suspend fun flush(): Throwable? {
         if (!hasPendingWork()) return null
@@ -596,18 +598,19 @@ class Server {
         // Read before the version: a record changes the version before it leaves this count.
         val recording = inFlightRecords.get() > 0
         val version = recordVersion.get()
+        val network = App.platform.network
         val joined = synchronized(flushSyncLock) {
             val running = activeFlush
-            if (running != null && running.first == version && !recording && running.second.isActive) {
-                running.second
+            if (running != null && running.version == version && running.network == network && !recording && running.result.isActive) {
+                running.result
             } else {
                 val created = App.platform.scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
                     runFlush()
                 }
-                activeFlush = version to created
+                activeFlush = ActiveFlush(version, network, created)
                 created.invokeOnCompletion {
                     synchronized(flushSyncLock) {
-                        if (activeFlush?.second === created) activeFlush = null
+                        if (activeFlush?.result === created) activeFlush = null
                     }
                 }
                 created
@@ -617,7 +620,7 @@ class Server {
         return joined.await()
     }
 
-    private class Outage(val api: ApiClient, val error: Throwable)
+    private class Outage(val api: ApiClient, val network: Any?, val error: Throwable)
 
     /** How the last flush ended, when that was with an unreachable server. */
     @Volatile private var outage: Outage? = null
@@ -638,10 +641,11 @@ class Server {
         val (owner, pending) = snapshot
         if (pending.isEmpty()) return null
         val latest = outage
+        val network = App.platform.network
         // Each account has its own client, so another account's failure is not shared.
-        if (latest != null && latest !== outageBefore && latest.api === owner.api) return latest.error
+        if (latest != null && latest !== outageBefore && latest.api === owner.api && latest.network == network) return latest.error
         val failure = pushAll(owner, pending)
-        outage = if (failure != null && unreachable(failure)) Outage(owner.api, failure) else null
+        outage = if (failure != null && unreachable(failure)) Outage(owner.api, network, failure) else null
         return failure
     }
 
