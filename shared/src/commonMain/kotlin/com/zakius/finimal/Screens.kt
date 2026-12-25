@@ -444,7 +444,11 @@ private fun loadFresh(
                     Result.failure(pushed)
                 } else {
                     catching {
-                        val fetched = if (first) {
+                        // Not on a refresh, which asks for what is on the server now.
+                        val joined = if (refresh == 0) AppCache.joinPrefetch(cacheKey) else null
+                        val fetched = if (joined != null) {
+                            joined.getOrThrow()
+                        } else if (first) {
                             val request = AppCache.fetchFirstList(cacheKey, changesBefore, block)
                             changesAtFetch = request.localChangesAtStart
                             request.answer.await()
@@ -468,7 +472,7 @@ private fun loadFresh(
                         val fetched = answer!!
                         AppCache.putList(cacheKey, list, fromNetwork = true, localChanges = changesAtFetch, digest = fetched.digest)
                         // Not in this effect's scope: leaving the screen would cancel the save, and the next answer may be the same.
-                        // A first list saves itself.
+                        // A first list saves itself, and so does a prefetch.
                         if (persist && !first) App.platform.scope.launch(Dispatchers.IO) { ListSnapshots.write(cacheKey, fetched) }
                         last = Pair(k, result)
                         if (changesAtFetch != changesBefore) outdated++
@@ -1171,7 +1175,10 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
                             Poster(
                                 item,
                                 statusesState = null,
-                                onClick = { push(Screen.Series(item.id.toString(), item.name.orEmpty())) },
+                                onClick = {
+                                    hoveredItem.value = null // The screen it opens loads the series itself.
+                                    push(Screen.Series(item.id.toString(), item.name.orEmpty()))
+                                },
                                 onFocusOrHover = { hoveredItem.value = item },
                             )
                         } else {
