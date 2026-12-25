@@ -40,6 +40,7 @@ dependencies {
     jna("net.java.dev.jna:jna:5.19.1")
     implementation(files(jnaTrimmed))
     testImplementation(kotlin("test"))
+    testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.1")
 }
 
 tasks.test {
