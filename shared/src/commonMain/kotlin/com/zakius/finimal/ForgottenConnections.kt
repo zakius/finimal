@@ -11,7 +11,7 @@ import okhttp3.EventListener
 
 /**
  * Servers close an idle connection themselves, nginx after 75 s and Jellyfin after 130 s. Past this limit the next
- * request would nearly always need a new connection anyway, so closing here costs it nothing.
+ * request would need a new connection anyway, except in the last 10 s before Jellyfin's own limit.
  */
 const val IDLE_CONNECTION_MS = 120_000L
 
