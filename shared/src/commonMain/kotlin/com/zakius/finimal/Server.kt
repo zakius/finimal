@@ -232,8 +232,17 @@ class Server {
         io { api.userViewApi.getUserViews(userId).content.items }
             .filter { it.collectionType == CollectionType.MOVIES || it.collectionType == CollectionType.TVSHOWS }
 
-    suspend fun items(parentId: String?, sort: Sort, unplayedOnly: Boolean, search: String, api: ApiClient = this.api): List<BaseItemDto> =
+    /** Every match in server order, or only the first [limit]. */
+    suspend fun items(
+        parentId: String?,
+        sort: Sort,
+        unplayedOnly: Boolean,
+        search: String,
+        api: ApiClient = this.api,
+        limit: Int? = null,
+    ): List<BaseItemDto> =
         io { api.libraryApi.getItems(
+            limit = limit,
             userId = userId,
             parentId = if (parentId != null) UUID.fromString(parentId) else null,
             recursive = true,

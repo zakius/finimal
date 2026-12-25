@@ -22,6 +22,7 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -29,7 +30,9 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -286,7 +289,8 @@ class CacheTest {
         web.start()
         App.prefs.login("http://127.0.0.1:${web.address.port}", "token", UUID.randomUUID().toString(), "Viewer")
         val server = Server()
-        val list = launch(Dispatchers.IO) { catching { server.answer(null) { api -> items(null, Sort.NAME, false, "", api) } } }
+        var outcome: Result<ListAnswer>? = null
+        val list = launch(Dispatchers.IO) { outcome = catching { server.answer(null) { api -> items(null, Sort.NAME, false, "", api) } } }
         assertTrue(sending.await(10, TimeUnit.SECONDS))
         delay(200) // The answer's headers have arrived, and the app is reading the body.
         list.cancel()
@@ -294,5 +298,79 @@ class CacheTest {
         web.stop(0)
         assertTrue(stopped, "still downloading 5 s after leaving")
         withTimeout(5_000) { list.join() }
+        assertNull(outcome, "leaving is a cancellation, not a failure to reach the server")
+    }
+
+    /** A server whose answer to a library's list waits for the returned latch; the counter is the times it was asked. */
+    private fun slowServer(): Triple<HttpServer, CountDownLatch, AtomicInteger> {
+        useTempPlatform()
+        val release = CountDownLatch(1)
+        val asked = AtomicInteger()
+        val web = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        web.executor = Executors.newCachedThreadPool()
+        web.createContext("/") { exchange ->
+            asked.incrementAndGet()
+            release.await(20, TimeUnit.SECONDS)
+            val bytes = """{"Items":[{"Id":"${UUID.randomUUID()}","Name":"A","Type":"Movie"}],"TotalRecordCount":1,"StartIndex":0}""".toByteArray()
+            catching { // The app hangs up when it cancels the prefetch.
+                exchange.sendResponseHeaders(200, bytes.size.toLong())
+                exchange.responseBody.use { out -> out.write(bytes) }
+            }
+        }
+        web.start()
+        val base = "http://127.0.0.1:${web.address.port}"
+        App.prefs.login(base, "token", UUID.randomUUID().toString(), "Viewer")
+        App.server.api.update(baseUrl = base, accessToken = "token")
+        assertTrue(App.pending.all().isEmpty()) // Loads it, which opening Libraries has done in the app.
+        return Triple(web, release, asked)
+    }
+
+    private suspend fun prefetchUntilAsked(library: String, asked: AtomicInteger) {
+        AppCache.prefetchLibrariesNetwork(listOf(library))
+        withTimeout(10_000) { while (asked.get() == 0) delay(5) }
+    }
+
+    @Test fun aScreenTakesOverTheRunningPrefetchOfItsList() = runBlocking {
+        val (web, release, asked) = slowServer()
+        val library = UUID.randomUUID().toString()
+        val key = AppCache.listKey(library, Sort.NAME, false, "")
+        prefetchUntilAsked(library, asked)
+        val joined = async(start = CoroutineStart.UNDISPATCHED) { AppCache.joinPrefetch(key) }
+        release.countDown()
+        assertEquals("A", joined.await()?.getOrThrow()?.items?.single()?.name)
+        web.stop(0)
+    }
+
+    @Test fun aPrefetchFromBeforeALocalChangeIsNotTakenOver() = runBlocking {
+        val (web, release, asked) = slowServer()
+        val library = UUID.randomUUID().toString()
+        prefetchUntilAsked(library, asked)
+        App.bumpLocalChanges()
+        assertNull(AppCache.joinPrefetch(AppCache.listKey(library, Sort.NAME, false, "")))
+        release.countDown()
+        web.stop(0)
+    }
+
+    @Test fun aPrefetchFromBeforePendingProgressIsPushedIsNotTakenOver() = runBlocking {
+        val (web, release, asked) = slowServer()
+        val library = UUID.randomUUID().toString()
+        val state = PlayState(5, played = false, lastPlayedMs = 1)
+        App.pending.put("item", state)
+        prefetchUntilAsked(library, asked)
+        App.pending.confirm("item", state)
+        assertNull(AppCache.joinPrefetch(AppCache.listKey(library, Sort.NAME, false, "")))
+        release.countDown()
+        web.stop(0)
+    }
+
+    @Test fun aCancelledPrefetchDoesNotFailTheScreenThatJoinedIt() = runBlocking {
+        val (web, release, asked) = slowServer()
+        val library = UUID.randomUUID().toString()
+        prefetchUntilAsked(library, asked)
+        val joined = async(start = CoroutineStart.UNDISPATCHED) { AppCache.joinPrefetch(AppCache.listKey(library, Sort.NAME, false, "")) }
+        AppCache.clear()
+        assertNull(withTimeout(10_000) { joined.await() })
+        release.countDown()
+        web.stop(0)
     }
 }

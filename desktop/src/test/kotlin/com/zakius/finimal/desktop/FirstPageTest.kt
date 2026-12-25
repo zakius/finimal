@@ -1,0 +1,394 @@
+@file:OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
+
+package com.zakius.finimal.desktop
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerButton
+import androidx.compose.ui.input.pointer.PointerButtons
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.platform.FrameRecomposer
+import androidx.compose.ui.platform.PlatformContext
+import androidx.compose.ui.scene.CanvasLayersComposeScene
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsOwner
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
+import com.sun.net.httpserver.HttpServer
+import com.zakius.finimal.App
+import com.zakius.finimal.AppCache
+import com.zakius.finimal.KeyValueStore
+import com.zakius.finimal.LibraryScreen
+import com.zakius.finimal.ListSnapshots
+import com.zakius.finimal.LocalShown
+import com.zakius.finimal.Platform
+import com.zakius.finimal.Screen
+import com.zakius.finimal.Sort
+import com.zakius.finimal.Theme
+import finimal.core.PlayState
+import finimal.core.catching
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.swing.SwingUtilities
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.swing.Swing
+import org.jellyfin.sdk.JellyfinOptions
+import org.jellyfin.sdk.api.client.util.ApiSerializer
+import org.jellyfin.sdk.model.DeviceInfo
+import org.jellyfin.sdk.model.api.BaseItemDto
+import org.jellyfin.sdk.model.api.BaseItemDtoQueryResult
+import org.jellyfin.sdk.model.api.BaseItemKind
+
+/** A library opened with nothing saved: its first 100 films show while the whole list is still loading. */
+class FirstPageTest {
+    private val library = UUID.randomUUID().toString()
+    private val films = List(300) { i ->
+        BaseItemDto(id = UUID(1, i.toLong()), type = BaseItemKind.MOVIE, name = "Film ${1000 + i}", sortName = "film ${1000 + i}")
+    }
+
+    /** An answer the server holds back until [release]. */
+    private class Held(val films: List<BaseItemDto>) {
+        val asked = CountDownLatch(1)
+        val requests = AtomicInteger()
+        private val released = CountDownLatch(1)
+        @Volatile private var status = 200
+        fun release(status: Int = 200) {
+            this.status = status
+            released.countDown()
+        }
+        fun await(): Int {
+            requests.incrementAndGet()
+            asked.countDown()
+            released.await(20, TimeUnit.SECONDS)
+            return status
+        }
+    }
+    @Volatile private var page = Held(films.take(100))
+    @Volatile private var whole = Held(films)
+    private val playStates = Held(emptyList())
+
+    private val origin = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+        executor = Executors.newCachedThreadPool()
+        createContext("/") { exchange ->
+            val query = exchange.requestURI.query.orEmpty()
+            if (exchange.requestMethod == "POST") {
+                exchange.sendResponseHeaders(204, -1)
+                exchange.close()
+                return@createContext
+            }
+            val held = when {
+                "ids=" in query -> playStates
+                "limit=" in query -> page
+                else -> whole
+            }
+            val status = held.await()
+            val body = ApiSerializer.json.encodeToString(
+                BaseItemDtoQueryResult.serializer(),
+                BaseItemDtoQueryResult(items = held.films, totalRecordCount = held.films.size, startIndex = 0),
+            ).toByteArray()
+            catching { // The app hangs up on a page it no longer needs.
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(status, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+        }
+        start()
+    }
+    private val dir = Files.createTempDirectory("first-page-test").toFile()
+
+    init {
+        val values = ConcurrentHashMap<String, Any>()
+        App.platform = object : Platform by DesktopPlatform {
+            override val appFiles = dir
+            override val appCache = dir
+            override fun configure(options: JellyfinOptions.Builder) { options.deviceInfo = DeviceInfo("test", "test") }
+            override fun scheduleHousekeeping() {}
+            override val store = object : KeyValueStore {
+                override fun get(key: String) = values[key]
+                override fun keys() = values.keys.toSet()
+                override fun edit(block: MutableMap<String, Any?>.() -> Unit) {
+                    for ((k, v) in LinkedHashMap<String, Any?>().apply(block)) if (v == null) values.remove(k) else values[k] = v
+                }
+            }
+        }
+        AppCache.clear()
+        val base = "http://127.0.0.1:${origin.address.port}"
+        App.prefs.login(base, "token", UUID.randomUUID().toString(), "Viewer")
+        App.server.api.update(baseUrl = base, accessToken = "token")
+    }
+
+    private val owners = ArrayList<SemanticsOwner>()
+    private val recomposer = FrameRecomposer(kotlinx.coroutines.Dispatchers.Swing) {}
+    private val scene = CanvasLayersComposeScene(
+        recomposer, Density(1f), size = IntSize(1280, 800),
+        platformContext = object : PlatformContext by PlatformContext.Empty() {
+            override val semanticsOwnerListener = object : PlatformContext.SemanticsOwnerListener {
+                override fun onSemanticsOwnerAppended(semanticsOwner: SemanticsOwner) { owners.add(semanticsOwner) }
+                override fun onSemanticsOwnerRemoved(semanticsOwner: SemanticsOwner) { owners.remove(semanticsOwner) }
+                override fun onSemanticsChange(semanticsOwner: SemanticsOwner) {}
+                override fun onLayoutChange(semanticsOwner: SemanticsOwner, semanticsNodeId: Int) {}
+            }
+        },
+    )
+
+    @AfterTest fun stop() {
+        for (held in listOf(page, whole, playStates)) held.release()
+        ui {
+            scene.close()
+            recomposer.close()
+        }
+        origin.stop(0)
+        AppCache.clear()
+        dir.deleteRecursively()
+    }
+
+    private fun <T> ui(action: () -> T): T {
+        var result: Result<T>? = null
+        SwingUtilities.invokeAndWait { result = catching(action) }
+        return result!!.getOrThrow()
+    }
+
+    private fun frame() {
+        Thread.sleep(5)
+        ui {
+            recomposer.performFrame(System.nanoTime())
+            scene.measureAndLayout()
+        }
+    }
+
+    /** The texts on screen, each with its distance from the top. */
+    private fun placed(): Map<String, Float> = ui {
+        val out = LinkedHashMap<String, Float>()
+        fun walk(node: SemanticsNode) {
+            if (node.boundsInRoot.height > 0) node.config.getOrNull(SemanticsProperties.Text)?.forEach { out[it.text] = node.positionInRoot.y }
+            node.children.forEach(::walk)
+        }
+        owners.toList().forEach { walk(it.rootSemanticsNode) }
+        out
+    }
+
+    private fun texts() = placed().keys
+
+    private fun filmsShown() = texts().filter { it.startsWith("Film ") }
+
+    private fun waitUntil(what: String, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 15_000_000_000
+        while (!condition()) {
+            check(System.nanoTime() < deadline) { "no $what on screen: ${texts()}" }
+            frame()
+        }
+    }
+
+    private fun click(text: String) {
+        ui {
+            fun find(node: SemanticsNode): SemanticsNode? =
+                if (node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true) node
+                else node.children.firstNotNullOfOrNull(::find)
+            val at = owners.firstNotNullOf { find(it.rootSemanticsNode) }.boundsInRoot.center
+            scene.sendPointerEvent(PointerEventType.Move, at)
+            scene.sendPointerEvent(PointerEventType.Press, at, buttons = PointerButtons(isPrimaryPressed = true), button = PointerButton.Primary)
+            scene.sendPointerEvent(PointerEventType.Release, at, button = PointerButton.Primary)
+        }
+        frame()
+    }
+
+    private fun wheel(lines: Float) {
+        ui { scene.sendPointerEvent(PointerEventType.Scroll, Offset(640f, 500f), scrollDelta = Offset(0f, lines)) }
+        frame()
+    }
+
+    private val shown = mutableStateOf(true)
+
+    private fun open() = ui {
+        scene.setContent {
+            CompositionLocalProvider(LocalShown provides shown) {
+                Theme { LibraryScreen(Modifier, Screen.Library(library, "Films"), {}, {}) }
+            }
+        }
+    }
+
+    /** Opens a film over the library, or goes back from it. */
+    private fun show(library: Boolean) {
+        ui { shown.value = library }
+        repeat(20) { frame() }
+    }
+
+    private fun openWithPageShown() {
+        open()
+        page.release()
+        waitUntil("first page") { "Film 1000" in filmsShown() }
+        waitUntil("request for the whole list") { whole.asked.count == 0L }
+    }
+
+    private val key get() = AppCache.listKey(library, Sort.NAME, false, "")
+
+    private fun cached() = AppCache.getList(key)
+
+    @Test fun thePageShowsFirstAndTheWholeListKeepsThePlaceScrolledTo() {
+        open()
+        waitUntil("request for the whole list") { whole.asked.count == 0L }
+        page.release()
+        waitUntil("first page") { "Film 1000" in filmsShown() }
+        assertNull(cached(), "a page is not the list")
+
+        waitUntil("end of the page") {
+            wheel(1f)
+            "Film 1099" in filmsShown()
+        }
+        repeat(100) { frame() } // The wheel's scroll glides on for a moment.
+        val before = placed()
+        whole.release()
+        waitUntil("whole list") { cached() != null }
+        repeat(20) { frame() }
+        val after = placed()
+        for (film in before.keys.filter { it.startsWith("Film ") }) assertEquals(before[film], after[film], film)
+        assertEquals(films, cached()!!.items)
+        repeat(40) { wheel(10f) }
+        assertFalse("Film 1099" in filmsShown(), "scrolls on past the page")
+    }
+
+    @Test fun aPageThatComesLateIsIgnored() {
+        open()
+        waitUntil("both requests") { whole.asked.count == 0L && page.asked.count == 0L }
+        whole.release()
+        waitUntil("whole list") { "Film 1000" in filmsShown() }
+        page.release()
+        repeat(60) { wheel(20f) }
+        waitUntil("end of the whole list") { "Film 1299" in filmsShown() }
+    }
+
+    @Test fun aFailedPageLeavesTheWholeListToShow() {
+        open()
+        page.release(status = 500)
+        repeat(30) { frame() }
+        assertEquals(emptyList(), filmsShown())
+        whole.release()
+        waitUntil("whole list") { "Film 1000" in filmsShown() }
+        assertNotNull(cached())
+    }
+
+    @Test fun thePageStaysWithTheReasonWhenTheWholeListFails() {
+        open()
+        waitUntil("request for the whole list") { whole.asked.count == 0L }
+        whole.release(status = 500)
+        repeat(30) { frame() }
+        page.release()
+        waitUntil("reason") { texts().any { "Showing only the first 100" in it } }
+        assertTrue("Film 1000" in filmsShown())
+        assertNull(cached())
+    }
+
+    @Test fun nothingIsAskedForBeforePendingProgressIsPushed() {
+        App.pending.put(UUID.randomUUID().toString(), PlayState(5, played = false, lastPlayedMs = 1))
+        open()
+        waitUntil("push") { playStates.asked.count == 0L }
+        repeat(30) { frame() }
+        assertEquals(1, page.asked.count)
+        playStates.release()
+        page.release()
+        waitUntil("first page") { "Film 1000" in filmsShown() }
+    }
+
+    @Test fun theWholeListArrivesWhileAFilmIsOpen() {
+        openWithPageShown()
+        show(library = false)
+        whole.release()
+        waitUntil("whole list in the cache") { cached() != null }
+        show(library = true)
+        assertEquals(1, whole.requests.get())
+        repeat(60) { wheel(20f) }
+        waitUntil("end of the whole list") { "Film 1299" in filmsShown() }
+    }
+
+    @Test fun comingBackWaitsForTheRunningRequest() {
+        openWithPageShown()
+        repeat(3) {
+            show(library = false)
+            show(library = true)
+        }
+        whole.release()
+        waitUntil("whole list in the cache") { cached() != null }
+        repeat(20) { frame() }
+        assertEquals(1, whole.requests.get())
+    }
+
+    @Test fun aListFromBeforeALocalChangeIsAskedForAgain() {
+        openWithPageShown()
+        show(library = false)
+        App.bumpLocalChanges()
+        show(library = true)
+        assertEquals(1, whole.requests.get())
+        whole.release()
+        waitUntil("second request") { whole.requests.get() == 2 }
+        waitUntil("fresh list") { cached()?.localChangesAtFetch == App.localChangesCount }
+        repeat(20) { frame() }
+        assertEquals(2, whole.requests.get())
+    }
+
+    @Test fun aListThatArrivesAfterAnAccountSwitchIsDropped() {
+        openWithPageShown()
+        val key = key
+        show(library = false)
+        AppCache.clear()
+        whole.release()
+        repeat(60) { frame() }
+        assertNull(AppCache.getList(key))
+        assertNull(ListSnapshots.read(key))
+    }
+
+    @Test fun retryAsksForThePageAndTheWholeListAgain() {
+        openWithPageShown()
+        whole.release(status = 500)
+        waitUntil("reason") { texts().any { "Showing only the first 100" in it } }
+        whole = Held(films)
+        page = Held(films.take(100).map { it.copy(name = "New ${it.name}") })
+        click("Retry")
+        page.release()
+        waitUntil("new first page") { "New Film 1000" in texts() }
+        assertNull(cached())
+        whole.release()
+        waitUntil("whole list") { cached() != null }
+        waitUntil("no reason") { texts().none { "Showing only" in it } }
+    }
+
+    private fun openDuringItsPrefetch() {
+        assertTrue(App.pending.all().isEmpty()) // Loads it, which opening Libraries has done in the app.
+        AppCache.prefetchLibrariesNetwork(listOf(library))
+        waitUntil("prefetch") { whole.requests.get() == 1 }
+        openWithPageShown()
+    }
+
+    @Test fun aLibraryOpenedDuringItsPrefetchDoesNotAskForTheListAgain() {
+        openDuringItsPrefetch()
+        whole.release()
+        repeat(60) { wheel(20f) }
+        waitUntil("end of the whole list") { "Film 1299" in filmsShown() }
+        assertEquals(1, whole.requests.get())
+    }
+
+    @Test fun aFailedPrefetchGivesItsReasonToTheScreenThatWaitsForIt() {
+        openDuringItsPrefetch()
+        repeat(20) { frame() }
+        whole.release(status = 500)
+        waitUntil("reason") { texts().any { "Showing only the first 100" in it } }
+        assertEquals(1, whole.requests.get())
+    }
+}
