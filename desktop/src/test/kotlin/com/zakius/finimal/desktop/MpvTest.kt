@@ -156,6 +156,30 @@ class MpvTest {
         }
     }
 
+    /**
+     * late-seeks.ts has keyframes every 8 s. It was made with:
+     * ffmpeg -f lavfi -i testsrc=d=30:s=64x48:r=5 -c:v libx264 -g 40 -keyint_min 40 -sc_threshold 0 late-seeks.ts
+     */
+    @Test fun aTransportStreamStartsAndSeeksExactly() {
+        val clip = File.createTempFile("late-seeks", ".ts")
+        javaClass.getResourceAsStream("/late-seeks.ts")!!.use { input -> clip.outputStream().use { input.copyTo(it) } }
+        val mpv = Mpv(mapOf("ao" to "null", "pause" to "yes"))
+        try {
+            mpv.resize(64, 48)
+            mpv.searchFromEarlier()
+            mpv.load(clip.path, 20.0)
+            waitFor(what = "the start") { mpv.playbackStart != null }
+            assertEquals(20.0, mpv.playbackStart!!, 0.21)
+            mpv.seek(10.0)
+            mpv.play()
+            // mpv reports 10.0 while it still seeks. Without the earlier search it goes on from 16.
+            waitFor(what = "playback after the seek") { mpv.position in 10.5..14.0 }
+        } finally {
+            mpv.close()
+            clip.delete()
+        }
+    }
+
     @Test fun anAudioTrackTheFileLacksIsReplaced() {
         val clip = File.createTempFile("keyframes", ".mkv")
         javaClass.getResourceAsStream("/keyframes.mkv")!!.use { input -> clip.outputStream().use { input.copyTo(it) } }
