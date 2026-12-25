@@ -12,6 +12,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.SocketFactory
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
@@ -21,6 +23,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import okhttp3.ConnectionPool
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -138,7 +141,8 @@ class ForgottenConnectionsTest {
     /** Sockets that wait in close, as a dead TLS 1.3 connection does in the JDK. */
     private inner class StuckSockets : SocketFactory() {
         @Volatile var stuck = true
-        override fun createSocket(): Socket = if (!stuck) Socket() else object : Socket() {
+        val healthy = AtomicInteger()
+        override fun createSocket(): Socket = if (!stuck) Socket().also { healthy.incrementAndGet() } else object : Socket() {
             override fun close() {
                 end.await()
                 super.close()
@@ -166,6 +170,37 @@ class ForgottenConnectionsTest {
         }
         assertTrue(done.await(10, TimeUnit.SECONDS), "the call waited for a dead connection to close")
         assertEquals(1, pool.connectionCount())
+        end.countDown()
+        pool.evictAll()
+    }
+
+    @Test fun connectionsThatKeepBecomingIdleDoNotHoldUpACall() {
+        var now = 0L
+        val pool = ConnectionPool(16, 5, TimeUnit.MINUTES)
+        val sockets = StuckSockets()
+        val client = OkHttpClient.Builder().connectionPool(pool).socketFactory(sockets)
+            .eventListener(ForgottenConnections(pool) { now }).build()
+        openTwo(client)
+        sockets.stuck = false
+        // Share the pool but not the listener, as calls already under way do. Each leaves up to 3 connections idle at a time.
+        val others = client.newBuilder().eventListener(EventListener.NONE).build()
+        val stop = AtomicBoolean()
+        val busy = List(4) {
+            thread {
+                while (!stop.get()) List(3) { others.newCall(request("/ok").build()).execute() }.forEach { it.close() }
+            }
+        }
+        while (sockets.healthy.get() < 12) Thread.sleep(1)
+        val opened = sockets.healthy.get()
+        now += IDLE_CONNECTION_MS + 1
+        val start = System.nanoTime()
+        client.newCall(request("/ok").build()).execute().close()
+        val tookMs = (System.nanoTime() - start) / 1_000_000
+        val reopened = sockets.healthy.get() - opened
+        stop.set(true)
+        busy.forEach { it.join() }
+        println("a call among busy connections took $tookMs ms, $reopened connections opened meanwhile")
+        assertTrue(tookMs < 5_000, "the call took $tookMs ms")
         end.countDown()
         pool.evictAll()
     }
