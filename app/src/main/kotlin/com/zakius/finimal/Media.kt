@@ -449,7 +449,9 @@ object Media : Downloads {
     @Synchronized
     override fun releaseKeepNext(seriesId: String) {
         for (d in downloads().filter { it.auto && it.item.seriesId?.toString() == seriesId }) {
-            if (d.item.userData?.played != true && isDone(d)) write(d.copy(auto = false))
+            // The record gets a new state only after the rows show it, so ask what the rows show.
+            val played = d.item.localState().first?.played == true
+            if (!played && isDone(d)) write(d.copy(auto = false))
             else deleteDownload(d.item.id.toString())
         }
     }
