@@ -589,8 +589,8 @@ class Server {
 
     /**
      * "Start over" as a saved position of 0, so a restored back stack never restarts the item a second time. [item]
-     * comes from a list fetched after the last push, or from a download refreshed the same way, so its played flag
-     * is newer than [recorded], which another device may have changed since.
+     * comes from a list fetched after the last push (or beside it, with [withStates]), or from a download refreshed the
+     * same way, so its played flag is newer than [recorded], which another device may have changed since.
      */
     suspend fun startOver(item: BaseItemDto) {
         val id = item.id.toString()

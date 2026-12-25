@@ -85,7 +85,7 @@ The content the model was last confirmed against is in `covered.sha256` (written
 | `IdleStop` | `Server.kt`: `reportStop` with `idle` (496-500, its failed stop at 512-515); `PlayState.kt`: `idleStop` (62-65) |
 | `FlushSnapshot`, `FlushFetch`, `FlushCheck`, `FlushSend`, `FlushConfirm` | `Server.kt`: `flush` (642-668: the `hasPendingWork` fast path and `recordVersion` coalescing), `runFlush` (675-678), `flushUnlessUnreachable` (681-697) and its `pushAll` (699-768), `userData` (329), the `flushing` Mutex (770) |
 | `PlayRead`, `PlayFetch`, `PlayPick` | `Server.kt`: `newestUserData` (308-323), called by `item` with `unsynced` |
-| `Switch`, `cur` | `Server.kt`: `switchTo` (184-193), `login` and `logout` (under `synchronized(App)`); `shared/src/commonMain/kotlin/com/zakius/finimal/Platform.kt`: `App.pending` (144-163), `pendingLoadedEmpty` (166), `App.disk` (182) |
+| `Switch`, `cur` | `Server.kt`: `switchTo` (184-193), `login` and `logout` (under `synchronized(App)`); `shared/src/commonMain/kotlin/com/zakius/finimal/Platform.kt`: `App.pending` (150-169), `pendingLoadedEmpty` (172), `App.disk` (188) |
 | `StampOnDisk` | `record` and `recordAll` (557, 570) build the state inside their `App.disk` task, and `reportStop` (503-504) reads `now()` in its own, so a change recorded later always has the later date. FALSE: `reportProgress`, `startOver` and `setPlayed` read `now()` before the hop. |
 | `RedateNewer` | `dateAgain` (473-480), called by `report` (468): once the request returns, still under `itemLock`, a change recorded since the check is dated `now() + CLOCK_NOISE_MS` on `App.disk`. FALSE: it keeps its date, older than the report's arrival date. |
 | `RedateAtStart` | `dateAgain`, called by `reportStart` (439) once the request succeeded: the pending change gets a date later than the arrival. FALSE: it keeps its date. |
@@ -97,7 +97,7 @@ The content the model was last confirmed against is in `covered.sha256` (written
 
 The server dates a progress or stop report on arrival (the comment at `Server.kt` 461), and the model gives each stored report a new date. Checked against Jellyfin 12.4.0 on the local test server: a progress report and a stop report each set LastPlayedDate to the time they arrived, replacing a date set before. A flush's push keeps the local LastPlayedDate. A start report sets LastPlayedDate to its arrival and keeps the position when the item is unplayed; a played item keeps its date. The model dates the item every time.
 
-Callers of `flush` that make it run at any time (not modeled one by one; the model lets a flush start whenever an entry is pending): list loads in `Screens.kt` (`loadFresh`), "Sync now", `setPlayed`, the players on open (`app/.../Player.kt`, `desktop/.../Player.kt`), Android `Housekeeping` in `app/.../Media.kt` and `FastStart.kt`, and the desktop's `scheduleHousekeeping`.
+Callers of `flush` that make it run at any time (not modeled one by one; the model lets a flush start whenever an entry is pending): list loads in `Screens.kt` (`loadFresh`, also through `flushShowing` in `EarlyList.kt`), "Sync now", `setPlayed`, the players on open (`app/.../Player.kt`, `desktop/.../Player.kt`), Android `Housekeeping` in `app/.../Media.kt` and `FastStart.kt`, and the desktop's `scheduleHousekeeping`.
 
 The players decide `idle` (`app/.../Player.kt` and `desktop/.../Player.kt`, `reportedTicks`): paused, at the position their last progress report sent.
 
@@ -121,4 +121,4 @@ Fixed earlier, and replayed by the rows named after 7639821: a flush that posted
 - A skipped stop report leaves the server's playback session open until the server times it out.
 - The played flag (`recorded`, `knownPlayed`, design rule 11), `ResumeRules`, `ResumeGuard` and the server clock offset are not modeled. A play state is its LastPlayedDate; the position and played flag ride along with it. All devices stamp dates on one exact server clock, so the 2 s noise in `setClock` is left out. In the code `now()` can lag the server's clock by that noise and the Date header's whole seconds, so a change made in the seconds after a report arrives can still date older than it; re-dating adds `CLOCK_NOISE_MS` for the in-flight case only.
 - Another device's write that lands between a flush's fetch and its post, or under a report in flight, is overwritten, because the Jellyfin API has no conditional update. The invariants do not check other devices' progress.
-- Download records (`rememberState`) and the list snapshots are not modeled.
+- Download records (`rememberState`), the list snapshots and the early list that `flushShowing` shows beside a push (display only) are not modeled.
