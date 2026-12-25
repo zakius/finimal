@@ -38,6 +38,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import finimal.core.MAX_EARLY_START_MS
 import finimal.core.RECONNECT_WINDOW_MS
 import finimal.core.Reconnect
 import finimal.core.catching
@@ -110,6 +111,7 @@ import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
+import org.jellyfin.sdk.model.api.MediaSourceInfo
 import org.jellyfin.sdk.model.api.MediaSegmentDto
 import org.jellyfin.sdk.model.api.MediaSegmentType
 
@@ -336,10 +338,8 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
         }
         val tracks = mpv.tracks()
         val audioLang = prefs.audioLang(seriesKey)
-        if (audioLang != null) {
-            val audio = tracks.firstOrNull { it.type == "audio" && sameLanguage(it.language, audioLang) }
-            if (audio != null) mpv.set("aid", audio.id)
-        }
+        val audio = if (audioLang != null) tracks.firstOrNull { it.type == "audio" && sameLanguage(it.language, audioLang) } else null
+        if (audio != null) mpv.set("aid", audio.id) else mpv.replaceMissingAudio(tracks)
         if (sub == SubtitleChoice.Off) {
             mpv.set("sid", "no")
         } else if (start != null && start !in sideloaded) {
@@ -367,7 +367,6 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
         startedAt = System.currentTimeMillis()
         reportedTicks = -1L
         lastPositionMs = startMs
-        if (startMs > 0) resumedAt = startMs
         val loadUrl = withContext(Dispatchers.IO) { url() }
         // The scratch buffers the file on disk, so mpv needs only a little of it in memory, not its default 150 + 50 MiB.
         // A transcode is buffered nowhere else and keeps the default.
@@ -375,7 +374,17 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
             mpv.set("demuxer-max-bytes", "32MiB")
             mpv.set("demuxer-max-back-bytes", "16MiB")
         }
-        mpv.load(loadUrl, startMs / 1000.0)
+        if (!transcoding) {
+            // Chosen again once the file is loaded, where these tracks are then on already. Changing tracks that late makes
+            // mpv read from up to 11 s earlier, which moves a start at a keyframe back too.
+            val audioLang = prefs.audioLang(seriesKey)
+            val audio = trackId(source, if (audioLang != null) com.zakius.finimal.audioIndex(source, audioLang) else null)
+            if (audio != null) mpv.set("aid", audio)
+            val sub = prefs.subtitle(seriesKey)
+            val subtitle = if (sub == SubtitleChoice.Off) "no" else trackId(source, startSubtitle(source, sub)?.index)
+            if (subtitle != null) mpv.set("sid", subtitle)
+        }
+        mpv.load(loadUrl, startMs / 1000.0, atKeyframe = !transcoding && startMs > MAX_EARLY_START_MS)
         if (!transcoding) {
             launch(App.buffers) {
                 var len = DesktopMedia.lengthOf(item)
@@ -387,6 +396,10 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
             }
         }
         launch { App.server.reportStart(id, sourceId, startTicks, transcoding, playSession) }
+        if (startMs > 0) {
+            val began = snapshotFlow { mpv.playbackStart }.first { it != null }!!
+            if (!seeked) resumedAt = (began * 1000).toLong()
+        }
     }
 
     DisposableEffect(mpv) {
@@ -533,6 +546,13 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
         },
         onTracksChosen = { audio, sub -> prefs.setTracks(seriesKey, audio, sub) },
     )
+}
+
+/** mpv's id for the stream the server lists at [index]. mpv counts the file's tracks of each type from 1. Null for one in its own file. */
+internal fun trackId(source: MediaSourceInfo, index: Int?): String? {
+    val streams = source.mediaStreams.orEmpty().filter { !it.isExternal }
+    val stream = streams.firstOrNull { it.index == index } ?: return null
+    return "${streams.count { it.type == stream.type && it.index <= stream.index }}"
 }
 
 private class Skip(val label: String, val onClick: () -> Unit)
