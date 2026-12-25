@@ -86,7 +86,12 @@ class MainActivity : ComponentActivity() {
 
         val decor = window.decorView
         decor.viewTreeObserver.addOnDrawListener(object : ViewTreeObserver.OnDrawListener {
+            private var drawn = false
+
             override fun onDraw() {
+                // A second frame can be drawn before the post below runs.
+                if (drawn) return
+                drawn = true
                 decor.post { // A listener can't be removed from inside onDraw.
                     decor.viewTreeObserver.removeOnDrawListener(this)
                     AndroidApp.instance.afterFirstFrame()
