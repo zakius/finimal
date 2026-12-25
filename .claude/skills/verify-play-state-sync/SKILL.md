@@ -37,6 +37,8 @@ Each line of output is one TLC run (the table at the top of `run.sh`):
 | `own-account-flush` | OwnAccountOnly, two accounts, no player reports | holds |
 | `play`, `play-two-accounts` | NoLostProgress while the player opens an unsynced item, one account, and two accounts without player reports | holds |
 | `play-newest` | PlayStartsFromNewest, one account: the player never starts from a state older than the local one | holds |
+| `start`, `start-two-accounts` | NoLostProgress while the player reports its start, one account with every other step, and two accounts without progress and stop reports | holds |
+| `start-own-account` | OwnAccountOnly, two accounts, start reports only | holds |
 | `7639821-flush` | `reports-only`, one account, the flush pushing outside the item lock and without its still-pending check | broken |
 | `7639821-owner` | `own-account` with every step using the account logged in when it runs, not the Owner | broken by a report |
 | `7639821-owner-flush` | the same, no player reports | broken by a flush |
@@ -44,6 +46,7 @@ Each line of output is one TLC run (the table at the top of `run.sh`):
 | `7cbbb32-item-lock` | `reports-only`, one account, the flush pushing under its Semaphore permit only, not `itemLock` | broken |
 | `fix-stamp-on-disk` | `one-account`, `now()` read before the `App.disk` hop | broken: two changes recorded out of date order |
 | `fix-redate` | `one-account`, no re-dating after a report | broken: a change recorded while a report is out is dropped |
+| `fix-redate-at-start` | `start` without progress and stop reports, the pending change keeping its date after a start report | broken: the server's old position looks newer than the change, which is dropped |
 | `fix-play-item-lock` | `play`, the player comparing the item's states outside its item lock | broken: a change recorded while a report is out looks older than the report and is dropped |
 
 The rows named after a commit, or starting with `fix-`, are replays. Each sets one or two constants to FALSE to remove a guard a fix added, which puts back the bug it fixed or prevents (the constants are listed under Coverage), and its baseline is TLC's shortest counterexample. They prove that the model can still see each past bug. `7639821-report` also turns off re-dating, which did not exist at 7639821 and would hide that bug.
@@ -76,21 +79,23 @@ The content the model was last confirmed against is in `covered.sha256` (written
 | --- | --- |
 | `pending`, `Confirm` | `core/src/main/kotlin/finimal/core/PendingStore.kt`: `put`, `putAll`, `get`, `all`, `confirm` and `confirmAll` (lines 61, 80: remove only if still equal). `get` reads the map as last saved without the lock, so a change happens for it when its save ends |
 | `ShouldPush` | `core/src/main/kotlin/finimal/core/PlayState.kt`: `shouldPush` (lines 52-56) |
-| `Record`, `EditStamp`, `EditRecord` | `shared/src/commonMain/kotlin/com/zakius/finimal/Server.kt`: `recordOnDisk` (515), `record` (532), `recordAll` (545), `startOver` (574), `setPlayed` (589), `owner` (105), `now` (130) |
-| `ReportStamp`, `ReportRecord`, `ReportCheck`, `ReportSend`, `ReportConfirm`, `ReportRedate` | `Server.kt`: `reportProgress` (426-439), `report` (441-459), `reportStop` (461-503), `confirm` (580), `itemLock` (132-133); `PendingStore.kt`: `replace` (69-73) |
-| `IdleStop` | `Server.kt`: `reportStop` with `idle` (475-479, its failed stop at 491-494); `PlayState.kt`: `idleStop` (62-65) |
-| `FlushSnapshot`, `FlushFetch`, `FlushCheck`, `FlushSend`, `FlushConfirm` | `Server.kt`: `flush` (621-647: the `hasPendingWork` fast path and `recordVersion` coalescing), `runFlush` (654-657), `flushUnlessUnreachable` (660-676) and its `pushAll` (678-747), `userData` (316), the `flushing` Mutex (749) |
+| `Record`, `EditStamp`, `EditRecord` | `shared/src/commonMain/kotlin/com/zakius/finimal/Server.kt`: `recordOnDisk` (523), `record` (540), `recordAll` (553), `startOver` (582), `setPlayed` (597), `owner` (105), `now` (130) |
+| `ReportStamp`, `ReportRecord`, `ReportCheck`, `ReportSend`, `ReportConfirm`, `ReportRedate` | `Server.kt`: `reportProgress` (431-444), `report` (446-467), `reportStop` (469-511), `confirm` (588), `itemLock` (132-133); `PendingStore.kt`: `replace` (69-73) |
+| `StartOwner`, `StartSend`, `StartArrive`, `StartRedate` | `Server.kt`: `reportStart` (414-428) |
+| `IdleStop` | `Server.kt`: `reportStop` with `idle` (483-487, its failed stop at 499-502); `PlayState.kt`: `idleStop` (62-65) |
+| `FlushSnapshot`, `FlushFetch`, `FlushCheck`, `FlushSend`, `FlushConfirm` | `Server.kt`: `flush` (629-655: the `hasPendingWork` fast path and `recordVersion` coalescing), `runFlush` (662-665), `flushUnlessUnreachable` (668-684) and its `pushAll` (686-755), `userData` (316), the `flushing` Mutex (757) |
 | `PlayRead`, `PlayFetch`, `PlayPick` | `Server.kt`: `newestUserData` (295-310), called by `item` with `unsynced` |
 | `Switch`, `cur` | `Server.kt`: `switchTo` (184-193), `login` and `logout` (under `synchronized(App)`); `shared/src/commonMain/kotlin/com/zakius/finimal/Platform.kt`: `App.pending` (142-161), `pendingLoadedEmpty` (164), `App.disk` (180) |
-| `StampOnDisk` | `record` and `recordAll` (536, 549) build the state inside their `App.disk` task, and `reportStop` (482-483) reads `now()` in its own, so a change recorded later always has the later date. FALSE: `reportProgress`, `startOver` and `setPlayed` read `now()` before the hop. |
-| `RedateNewer` | `report` (450-456): once the request returns, still under `itemLock`, a change recorded since the check is dated `now() + CLOCK_NOISE_MS` on `App.disk`. FALSE: it keeps its date, older than the report's arrival date. |
+| `StampOnDisk` | `record` and `recordAll` (544, 557) build the state inside their `App.disk` task, and `reportStop` (490-491) reads `now()` in its own, so a change recorded later always has the later date. FALSE: `reportProgress`, `startOver` and `setPlayed` read `now()` before the hop. |
+| `RedateNewer` | `dateAgain` (460-467), called by `report` (455): once the request returns, still under `itemLock`, a change recorded since the check is dated `now() + CLOCK_NOISE_MS` on `App.disk`. FALSE: it keeps its date, older than the report's arrival date. |
+| `RedateAtStart` | `dateAgain`, called by `reportStart` (426) once the request succeeded: the pending change gets a date later than the arrival. FALSE: it keeps its date. |
 | `UsesOwner` | `Owner` (`Server.kt` 101) in every report, flush and confirm (7639821). FALSE: `api`, `userId` and `App.pending` as they are at each step. |
-| `ReportRecheck` | `owner.pending.get(id) != state` in `report` (448) (7639821) |
+| `ReportRecheck` | `owner.pending.get(id) != state` in `report` (453) (7639821) |
 | `PlayLock` | `newestUserData` reads and compares under `itemLock(id)` (297). FALSE: it may run while a report is out. |
-| `FlushRecheck` | `owner.pending.get(id) == local` in `pushAll` (703) (7639821) |
-| `FlushLock` | the flush's push under `itemLock(id)` (701), `reports` at 7639821, per item since 7cbbb32 |
+| `FlushRecheck` | `owner.pending.get(id) == local` in `pushAll` (711) (7639821) |
+| `FlushLock` | the flush's push under `itemLock(id)` (709), `reports` at 7639821, per item since 7cbbb32 |
 
-The server dates a progress or stop report on arrival (the comment at `Server.kt` 443), and the model gives each stored report a new date. Checked against Jellyfin 12.4.0 on the local test server: a progress report and a stop report each set LastPlayedDate to the time they arrived, replacing a date set before. A flush's push keeps the local LastPlayedDate.
+The server dates a progress or stop report on arrival (the comment at `Server.kt` 448), and the model gives each stored report a new date. Checked against Jellyfin 12.4.0 on the local test server: a progress report and a stop report each set LastPlayedDate to the time they arrived, replacing a date set before. A flush's push keeps the local LastPlayedDate. A start report sets LastPlayedDate to its arrival and keeps the position when the item is unplayed; a played item keeps its date. The model dates the item every time.
 
 Callers of `flush` that make it run at any time (not modeled one by one; the model lets a flush start whenever an entry is pending): list loads in `Screens.kt` (`loadFresh`), "Sync now", `setPlayed`, the players on open (`app/.../Player.kt`, `desktop/.../Player.kt`), Android `Housekeeping` in `app/.../Media.kt` and `FastStart.kt`, and the desktop's `scheduleHousekeeping`.
 
@@ -107,7 +112,7 @@ Fixed earlier, and replayed by the rows named after 7639821: a flush that posted
 
 ## What the model leaves out
 
-- Bounds: one item, at most two accounts, at most 4 `now()` reads and report arrivals per run (the results are the same at 6), one report besides idle stops, one Start over or Mark played, one flush in flight at a time, and one unsynced item being opened in the player at a time. Two reports for one item in flight together (a progress report and the stop) are not modeled. `reportStop` reads `now()` inside its `App.disk` task; the model's report covers it as the case with no step between the read and the record.
+- Bounds: one item, at most two accounts, at most 4 `now()` reads and report arrivals per run (the results are the same at 6), one report (start, progress or stop) at a time besides idle stops, one Start over or Mark played, one flush in flight at a time, and one unsynced item being opened in the player at a time. Two reports for one item in flight together (a progress report and the stop) are not modeled. `reportStop` reads `now()` inside its `App.disk` task; the model's report covers it as the case with no step between the read and the record.
 - Several items are not modeled. `pushAll` pushes up to four items at once (`Semaphore(4)`), each under its own `itemLock`; an unreachable server or a 401 stops the rest, which only delays pushes.
 - The `hasPendingWork` fast path and the `recordVersion` coalescing only decide whether a `flush` call starts a run or joins one. A call on another network never joins, which only adds a run. The model checks no promise about what a caller sees when `flush` returns, such as "Sync now" saying Synced.
 - A flush that waited while the one before it found the server unreachable returns that failure, unless the network has changed since (`outage` in `Server.kt`). It ends before its first request and confirms nothing, so only its caller sees a difference.

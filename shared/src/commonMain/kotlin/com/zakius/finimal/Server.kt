@@ -407,10 +407,15 @@ class Server {
     fun subtitleUrl(id: String, mediaSourceId: String, stream: MediaStream) =
         "${prefs.baseUrl}/Videos/$id/$mediaSourceId/Subtitles/${stream.index}/0/Stream.${subtitleExt(stream)}?ApiKey=${prefs.token}"
 
+    /**
+     * The server dates an unplayed item when its playback starts and keeps the old position. A local state still waiting
+     * for its push would look older than that and be dropped, so it is dated again.
+     */
     suspend fun reportStart(id: String, mediaSourceId: String, positionTicks: Long, transcoding: Boolean, playSession: String) = io {
+        val owner = owner() ?: return@io
         itemLock(id).withLock {
             catching {
-                api.sessionApi.reportPlaybackStart(
+                owner.api.sessionApi.reportPlaybackStart(
                     PlaybackStartInfo(
                         itemId = UUID.fromString(id), mediaSourceId = mediaSourceId, positionTicks = positionTicks,
                         canSeek = true, isPaused = false, isMuted = false,
@@ -418,7 +423,7 @@ class Server {
                         repeatMode = RepeatMode.REPEAT_NONE, playbackOrder = PlaybackOrder.DEFAULT, playSessionId = playSession,
                     )
                 )
-            }
+            }.onSuccess { dateAgain(owner, id, reported = null) }
         }
     }
 
@@ -447,14 +452,17 @@ class Server {
         itemLock(id).withLock {
             if (owner.pending.get(id) != state) return@withLock
             catching { send() }.onSuccess { confirm(owner, id, state) }
-            withContext(App.disk) {
-                val newer = owner.pending.get(id)
-                if (newer != null && newer != state) {
-                    // The arrival date is on the server's clock, which now() tracks only to within CLOCK_NOISE_MS.
-                    owner.pending.replace(id, newer, newer.copy(lastPlayedMs = now() + CLOCK_NOISE_MS))
-                    recordVersion.incrementAndGet()
-                }
-            }
+            dateAgain(owner, id, reported = state)
+        }
+    }
+
+    /** Dates the pending state of [id] after the report that just returned, unless it is the [reported] one. */
+    private suspend fun dateAgain(owner: Owner, id: String, reported: PlayState?) = withContext(App.disk) {
+        val newer = owner.pending.get(id)
+        if (newer != null && newer != reported) {
+            // The arrival date is on the server's clock, which now() tracks only to within CLOCK_NOISE_MS.
+            owner.pending.replace(id, newer, newer.copy(lastPlayedMs = now() + CLOCK_NOISE_MS))
+            recordVersion.incrementAndGet()
         }
     }
 

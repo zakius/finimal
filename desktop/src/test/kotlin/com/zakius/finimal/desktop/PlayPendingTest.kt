@@ -68,6 +68,13 @@ class PlayPendingTest {
         createContext("/") { exchange ->
             val url = exchange.requestURI.toString().replace("-", "")
             val asked = ids.filter { id -> id.replace("-", "") in url }
+            if (url.endsWith("/Sessions/Playing")) {
+                // Jellyfin dates an unplayed item on arrival and keeps its position.
+                serverState = serverState.copy(lastPlayedMs = System.currentTimeMillis())
+                exchange.sendResponseHeaders(204, -1)
+                exchange.close()
+                return@createContext
+            }
             val body: String
             if (exchange.requestMethod == "POST") {
                 started += asked
@@ -136,6 +143,20 @@ class PlayPendingTest {
         finishPushes.countDown()
         assertNull(flush.await()?.stackTraceToString())
         assertEquals(ids.toSet(), pushed.toSet())
+        assertTrue(App.pending.isEmpty())
+    }
+
+    @Test fun aStartReportDoesNotMakeTheQueueDropTheStateThePlayerStartedFrom() = runBlocking {
+        val server = Server()
+        val id = ids.first()
+        App.pending.put(id, local)
+        finishPushes.countDown()
+        server.reportStart(id, "source", local.positionTicks, transcoding = false, playSession = "s")
+        val waiting = App.pending.get(id)!!
+        assertEquals(local, waiting.copy(lastPlayedMs = local.lastPlayedMs))
+        assertTrue(waiting.lastPlayedMs!! > serverState.lastPlayedMs!!, "the start report reached the server and looks older than the local state")
+        assertNull(server.flush()?.stackTraceToString())
+        assertEquals(listOf(id), pushed.toList())
         assertTrue(App.pending.isEmpty())
     }
 
