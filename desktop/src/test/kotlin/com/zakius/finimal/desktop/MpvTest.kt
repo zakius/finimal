@@ -1,7 +1,9 @@
 package com.zakius.finimal.desktop
 
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.unit.IntSize
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -95,50 +97,78 @@ class MpvTest {
     }
 
     /**
-     * Opens keyframes.mkv at [start], with the Polish audio and subtitles chosen, as for a remembered language, and returns where
-     * playback began. The clip has keyframes at 0, 8, 16, 24 and 50 s and a subtitle from 15.5 to 19 s. It was made with:
+     * Opens keyframes.mkv paused at [start], with the Polish audio and subtitles chosen, as for a remembered language, and checks
+     * that playback began at [expected] and that no frame showed before. [check] also gets every position shown so far.
+     * The clip has keyframes at 0, 8, 16, 24 and 50 s and a subtitle from 15.5 to 19 s. It was made with:
      * ffmpeg -f lavfi -i testsrc=d=60:s=64x48:r=5 -f lavfi -i anullsrc=r=8000:cl=mono:d=60 -f lavfi -i anullsrc=r=8000:cl=mono:d=60
      * -i line.srt -map 0 -map 1 -map 2 -map 3 -c:v libx264 -g 1000 -sc_threshold 0 -force_key_frames 0,8,16,24,50 -c:a flac
      * -c:s srt -metadata:s:a:0 language=eng -metadata:s:a:1 language=pol -metadata:s:s:0 language=pol keyframes.mkv
      */
-    private fun opened(start: Double, atKeyframe: Boolean = true, check: (Mpv) -> Unit = {}): Double {
+    private fun opened(start: Double, expected: Double, atKeyframe: Boolean = true, check: (Mpv, MutableList<Double>) -> Unit = { _, _ -> }) {
         val clip = File.createTempFile("keyframes", ".mkv")
         javaClass.getResourceAsStream("/keyframes.mkv")!!.use { input -> clip.outputStream().use { input.copyTo(it) } }
         val mpv = Mpv(mapOf("ao" to "null", "pause" to "yes"))
+        val positions = CopyOnWriteArrayList<Double>()
+        val startsAtFirstFrame = CopyOnWriteArrayList<Double?>()
+        // Called after each change to the player's state, by the thread that made it, so nothing shown is missed.
+        val changes = Snapshot.registerGlobalWriteObserver {
+            if (mpv.position > 0) positions += mpv.position
+            if (mpv.frame != null && startsAtFirstFrame.isEmpty()) startsAtFirstFrame += mpv.playbackStart
+        }
         try {
-            mpv.resize(64, 48)
             mpv.set("aid", "2")
             mpv.set("sid", "1")
             mpv.load(clip.path, start, atKeyframe)
-            waitFor(what = "the start") { mpv.loaded && !mpv.buffering }
-            // A start that is corrected lands twice.
-            Thread.sleep(500)
-            waitFor(what = "the corrected start") { !mpv.buffering }
-            check(mpv)
-            return mpv.get("time-pos")!!.toDouble()
+            // After the load, because mpv draws a black frame at once.
+            mpv.resize(64, 48)
+            waitFor(what = "the first frame") { mpv.playbackStart != null && startsAtFirstFrame.isNotEmpty() }
+            assertEquals(expected, mpv.playbackStart!!, 0.01)
+            waitFor(what = "the position") { kotlin.math.abs(mpv.position - expected) < 0.01 }
+            if (atKeyframe) assertNotNull(startsAtFirstFrame.first(), "a frame showed before the start was settled")
+            check(mpv, positions)
         } finally {
+            changes.dispose()
             mpv.close()
             clip.delete()
         }
     }
 
     @Test fun aStartAtAKeyframeKeepsWhatPlaysThere() {
-        val start = opened(22.0) { mpv ->
+        opened(22.0, expected = 16.0) { mpv, _ ->
             waitFor(what = "the subtitle that began before the keyframe") { mpv.get("sub-text") == "Began earlier" }
             assertEquals("2", mpv.get("aid"))
         }
-        assertEquals(16.0, start, 0.01)
-        assertEquals(22.0, opened(22.0, atKeyframe = false), 0.01)
+        opened(22.0, expected = 22.0, atKeyframe = false)
     }
 
-    @Test fun aStartFarFromAKeyframeIsExact() = assertEquals(47.0, opened(47.0), 0.01)
+    @Test fun aStartFarFromAKeyframeIsExactAndHidesTheKeyframe() = opened(47.0, expected = 47.0) { _, positions ->
+        assertEquals(47.0, positions.min(), 0.01)
+    }
 
     @Test fun seeksAfterAStartAtAKeyframeAreExact() {
-        val end = opened(22.0) { mpv ->
+        opened(22.0, expected = 16.0) { mpv, positions ->
+            positions.clear()
             mpv.seek(4.0)
-            waitFor(what = "the seek") { mpv.position < 5 && !mpv.buffering }
+            mpv.play()
+            // mpv reports 4.0 while it still seeks. Only playback gets past it, from 0 if the seek went to the keyframe.
+            waitFor(what = "playback after the seek") { mpv.position in 4.5..7.5 }
+            assertTrue(positions.min() > 3.9, "positions $positions")
         }
-        assertEquals(4.0, end, 0.01)
+    }
+
+    @Test fun anAudioTrackTheFileLacksIsReplaced() {
+        val clip = File.createTempFile("keyframes", ".mkv")
+        javaClass.getResourceAsStream("/keyframes.mkv")!!.use { input -> clip.outputStream().use { input.copyTo(it) } }
+        val mpv = Mpv(mapOf("ao" to "null"))
+        try {
+            mpv.set("aid", "3")
+            mpv.onLoaded = { mpv.replaceMissingAudio(mpv.tracks()) }
+            mpv.load(clip.path, 0.0)
+            waitFor(what = "the default audio track") { mpv.tracks().any { it.id == "1" && it.type == "audio" && it.selected } }
+        } finally {
+            mpv.close()
+            clip.delete()
+        }
     }
 
     /**

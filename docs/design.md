@@ -72,7 +72,7 @@ Libraries → poster grid → series → seasons → episodes. A series with one
 - When direct play drops frames (two batches of 50 within 30 s at normal speed), a "Choppy? Transcode" button shows for 15 s. It never switches on its own. Pressing it records the codec's pixel rate (width × height × frame rate); later files of that codec at that rate or above start as a transcode. Settings lists the learned codecs with "Forget", and shows the device's hardware decoders ("H.264 1080p, HEVC 10-bit 4K").
 - The player takes audio focus: it pauses for calls and other players and ducks under navigation prompts.
 - The screen stays on only while playing; paused, ended or failed, it times out.
-- On resuming, "Resumed at 23:10 · Start over" shows for 5 s. Buffering to the end is best-effort during a transcode, and the UI says so. Desktop: the note says the transcode is for "Direct play up to".
+- On resuming, "Resumed at 23:10 · Start over" shows for 5 s, with the time playback really began at. Buffering to the end is best-effort during a transcode, and the UI says so. Desktop: the note says the transcode is for "Direct play up to".
 - Portrait: the video sits on top with episode info below. Swipe up or rotate to enter fullscreen.
 - Fullscreen gestures, each one can be turned off:
   - Vertical swipe on the side zones: brightness and volume. Which side controls which is a setting.

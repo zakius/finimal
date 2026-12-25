@@ -338,10 +338,8 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
         }
         val tracks = mpv.tracks()
         val audioLang = prefs.audioLang(seriesKey)
-        if (audioLang != null) {
-            val audio = tracks.firstOrNull { it.type == "audio" && sameLanguage(it.language, audioLang) }
-            if (audio != null) mpv.set("aid", audio.id)
-        }
+        val audio = if (audioLang != null) tracks.firstOrNull { it.type == "audio" && sameLanguage(it.language, audioLang) } else null
+        if (audio != null) mpv.set("aid", audio.id) else mpv.replaceMissingAudio(tracks)
         if (sub == SubtitleChoice.Off) {
             mpv.set("sid", "no")
         } else if (start != null && start !in sideloaded) {
@@ -369,7 +367,6 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
         startedAt = System.currentTimeMillis()
         reportedTicks = -1L
         lastPositionMs = startMs
-        if (startMs > 0) resumedAt = startMs
         val loadUrl = withContext(Dispatchers.IO) { url() }
         // The scratch buffers the file on disk, so mpv needs only a little of it in memory, not its default 150 + 50 MiB.
         // A transcode is buffered nowhere else and keeps the default.
@@ -399,6 +396,10 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
             }
         }
         launch { App.server.reportStart(id, sourceId, startTicks, transcoding, playSession) }
+        if (startMs > 0) {
+            val began = snapshotFlow { mpv.playbackStart }.first { it != null }!!
+            if (!seeked) resumedAt = (began * 1000).toLong()
+        }
     }
 
     DisposableEffect(mpv) {

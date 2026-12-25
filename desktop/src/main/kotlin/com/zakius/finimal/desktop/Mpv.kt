@@ -164,6 +164,8 @@ class Mpv(options: Map<String, String>) {
     var volume by mutableDoubleStateOf(100.0); private set
     var muted by mutableStateOf(false); private set
     var loaded by mutableStateOf(false); private set
+    /** Where playback of the last [load] began, in seconds. Null until its first frame. */
+    var playbackStart by mutableStateOf<Double?>(null); private set
     /** Set when a file ends with an error; cleared by the next [load]. */
     var error by mutableStateOf<String?>(null); private set
     /** Bumped when the track list changes, so menus re-read [tracks]. */
@@ -252,18 +254,18 @@ class Mpv(options: Map<String, String>) {
                     loaded = true
                     tracksChanged++
                 }
-                EVENT_PLAYBACK_RESTART -> {
-                    // A load or a seek has its first frame, so this is where a start at a keyframe landed.
+                // A load or a seek has its first frame. Until then time-pos reads the position asked for.
+                EVENT_PLAYBACK_RESTART -> if (playbackStart == null) {
                     val wanted = keyframeStart
-                    if (wanted != null) {
-                        val landed = get("time-pos")?.toDoubleOrNull()
-                        if (landed != null && tooEarly(landed) && !startCorrected) {
-                            startCorrected = true
-                            command("seek", "$wanted", "absolute+exact")
-                        } else {
-                            keyframeStart = null
-                            requestRender()
-                        }
+                    val landed = get("time-pos")?.toDoubleOrNull()
+                    if (wanted != null && landed != null && tooEarly(landed) && !startCorrected) {
+                        startCorrected = true
+                        command("seek", "$wanted", "absolute+exact")
+                    } else {
+                        if (landed != null) position = landed
+                        playbackStart = landed
+                        keyframeStart = null
+                        requestRender()
                     }
                 }
                 EVENT_END_FILE -> {
@@ -420,6 +422,7 @@ class Mpv(options: Map<String, String>) {
     fun load(url: String, startSeconds: Double, atKeyframe: Boolean = false) {
         error = null
         loaded = false
+        playbackStart = null
         keyframeStart = if (atKeyframe) startSeconds else null
         startCorrected = false
         // Applies to the start only: every seek says itself whether it is exact.
@@ -446,6 +449,14 @@ class Mpv(options: Map<String, String>) {
     fun seek(seconds: Double, exact: Boolean = true) {
         keyframeStart = null
         command("seek", "$seconds", if (exact) "absolute+exact" else "absolute+keyframes")
+    }
+
+    /** Plays the file's default audio track if the one set before [load] isn't in the file: mpv then plays no sound. */
+    fun replaceMissingAudio(tracks: List<Track>) {
+        if (tracks.any { it.type == "audio" && it.selected }) return
+        // mpv has put aid back to "auto" by now without choosing a track, and ignores a value that is already set.
+        set("aid", "no")
+        set("aid", "auto")
     }
 
     /** Reads a property. Call it from the event thread or menus, never on the UI thread's frame path. */
