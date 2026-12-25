@@ -436,6 +436,64 @@ class ScratchTest {
         assertTrue(System.currentTimeMillis() - began < 3_000)
     }
 
+    private fun awaitTrue(what: String, check: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 3_000
+        while (!check()) {
+            assertTrue(System.currentTimeMillis() < deadline, "not within 3 s: $what")
+            Thread.sleep(5)
+        }
+    }
+
+    @Test fun aSeekDoesNotWaitForAnAnswerNobodyWantsAnyMore() {
+        hang = true
+        val e = entry()
+        e.demand(0, Long.MAX_VALUE, Scratch.Priority.BUFFER).use {
+            awaitTrue("the buffer's request") { starts.isNotEmpty() }
+            hang = false
+            e.demand(8L * chunk, chunk.toLong(), Scratch.Priority.READ).use {
+                val buf = ByteArray(1000)
+                assertEquals(buf.size, e.read(8L * chunk, buf, 0, buf.size, 3_000))
+                assertContentEquals(slice(8 * chunk, 8 * chunk + 1000), buf)
+            }
+        }
+    }
+
+    @Test fun aRequestSurvivesAMomentWithoutDemand() {
+        hang = true
+        val e = entry()
+        e.demand(0, chunk.toLong(), Scratch.Priority.READ).use { awaitTrue("the first request") { starts.isNotEmpty() } }
+        e.demand(0, chunk.toLong(), Scratch.Priority.READ).use {
+            Thread.sleep(300)
+            assertEquals(1, starts.size)
+        }
+    }
+
+    @Test fun askingForTheSameChunkAgainContinuesItsFetch() {
+        bytesPerSecond = 16 * 1024 // The chunk takes 4 s.
+        entry()
+        val address = java.net.URI(server.url("k"))
+        repeat(4) {
+            java.net.Socket("127.0.0.1", address.port).use { player ->
+                player.getOutputStream().write("GET ${address.path} HTTP/1.1\r\n\r\n".toByteArray())
+                assertEquals(4096, player.getInputStream().readNBytes(4096).size)
+            }
+            Thread.sleep(20)
+        }
+        assertEquals(listOf(0L), starts.toList())
+    }
+
+    @Test fun aPlayerHangingUpWhileItWaitsDropsItsDemand() {
+        hang = true
+        val e = entry()
+        java.net.Socket("127.0.0.1", java.net.URI(server.url("k")).port).use { player ->
+            val path = java.net.URI(server.url("k")).path
+            player.getOutputStream().write("GET $path HTTP/1.1\r\n\r\n".toByteArray())
+            awaitTrue("the player's request") { starts.isNotEmpty() }
+            assertTrue(e.inUse())
+        }
+        awaitTrue("the demand is dropped") { !e.inUse() }
+    }
+
     @Test fun unreachableServerFailsFastAndRecovers() {
         server.close()
         server = ScratchServer({ scratch }, ahead = 4L * chunk, waitMs = 20_000)

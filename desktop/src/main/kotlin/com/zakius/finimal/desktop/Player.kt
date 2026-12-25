@@ -389,6 +389,9 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
         mpv.load(loadUrl, startMs / 1000.0, atKeyframe = !transcoding && !seeksLate && startMs > MAX_EARLY_START_MS)
         if (!transcoding) {
             launch(App.buffers) {
+                // Until the first frame mpv jumps between the header, the index and the start position. On a slow link,
+                // the buffer's requests in between would hold it up.
+                snapshotFlow { mpv.playbackStart }.first { it != null }
                 var len = DesktopMedia.lengthOf(item)
                 if (len <= 0) len = source.size ?: 0
                 val runtime = runtimeTicks()
