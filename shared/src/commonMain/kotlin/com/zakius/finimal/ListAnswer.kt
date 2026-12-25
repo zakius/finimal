@@ -1,6 +1,11 @@
 package com.zakius.finimal
 
 import java.util.zip.CRC32
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.HttpMethod
 import org.jellyfin.sdk.api.client.RawResponse
@@ -35,7 +40,17 @@ internal class ComparingClient(private val api: ApiClient, private val known: St
         queryParameters: Map<String, Any?>,
         requestBody: Any?,
     ): RawResponse {
-        val response = api.request(method, pathTemplate, pathParameters, queryParameters, requestBody)
+        // The SDK reads the answer in one blocking call, which a cancelled coroutine doesn't stop: a list left behind
+        // kept downloading. Interrupting the thread that reads makes OkHttp close the connection.
+        val response = try {
+            runInterruptible(Dispatchers.IO) {
+                runBlocking { api.request(method, pathTemplate, pathParameters, queryParameters, requestBody) }
+            }
+        } catch (e: Exception) {
+            // The SDK reports the interrupted read as a timeout, which would pass for an unreachable server.
+            currentCoroutineContext().ensureActive()
+            throw e
+        }
         val answered = digestOf(response.body)
         digest = answered
         body = response.body

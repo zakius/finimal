@@ -378,4 +378,27 @@ class FirstPageTest {
         waitUntil("whole list") { cached() != null }
         waitUntil("no reason") { texts().none { "Showing only" in it } }
     }
+
+    private fun openDuringItsPrefetch() {
+        assertTrue(App.pending.all().isEmpty()) // Loads it, which opening Libraries has done in the app.
+        AppCache.prefetchLibrariesNetwork(listOf(library))
+        waitUntil("prefetch") { whole.requests.get() == 1 }
+        openWithPageShown()
+    }
+
+    @Test fun aLibraryOpenedDuringItsPrefetchDoesNotAskForTheListAgain() {
+        openDuringItsPrefetch()
+        whole.release()
+        repeat(60) { wheel(20f) }
+        waitUntil("end of the whole list") { "Film 1299" in filmsShown() }
+        assertEquals(1, whole.requests.get())
+    }
+
+    @Test fun aFailedPrefetchGivesItsReasonToTheScreenThatWaitsForIt() {
+        openDuringItsPrefetch()
+        repeat(20) { frame() }
+        whole.release(status = 500)
+        waitUntil("reason") { texts().any { "Showing only the first 100" in it } }
+        assertEquals(1, whole.requests.get())
+    }
 }
