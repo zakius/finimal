@@ -320,23 +320,39 @@ class FirstPageTest {
         assertEquals(1, page.requests.get(), "the page is not asked for again after the push")
     }
 
-    @Test fun aListPrefetchedDuringALongPushIsNotTakenForTheOneAfterIt() {
-        App.pending.putAll(List(25) { UUID.randomUUID().toString() }.associateWith { PlayState(5, played = false, lastPlayedMs = 1) })
+    @Test fun aPrefetchThatLandsAfterTheListFromAfterThePushReplacesNothing() {
+        assertTrue(App.pending.all().isEmpty())
         AppCache.prefetchLibrariesNetwork(listOf(library))
         waitUntil("prefetch") { whole.asked.count == 0L }
         val prefetch = whole
-        whole = Held(films)
+        val after = films.drop(1)
+        whole = Held(after)
+        App.pending.putAll(List(25) { UUID.randomUUID().toString() }.associateWith { PlayState(5, played = false, lastPlayedMs = 1) })
+        App.bumpLocalChanges()
         open()
         page.release()
         waitUntil("first page") { "Film 1000" in filmsShown() }
         playStates.release()
         waitUntil("request after the push") { whole.asked.count == 0L }
-        prefetch.release()
-        repeat(30) { frame() }
         whole.release()
-        waitUntil("list from after the push") { cached()?.localChangesAtFetch == App.localChangesCount }
-        assertEquals(1, prefetch.requests.get())
-        assertEquals(1, whole.requests.get())
+        waitUntil("list from after the push") { cached()?.items == after && ListSnapshots.read(key)?.items == after }
+        prefetch.release()
+        repeat(100) { frame() }
+        assertEquals(after, cached()!!.items)
+        assertEquals(after, ListSnapshots.read(key)!!.items)
+    }
+
+    @Test fun nothingIsPrefetchedWhileProgressWaitsForItsPush() {
+        val state = PlayState(5, played = false, lastPlayedMs = 1)
+        App.pending.put("item", state)
+        AppCache.prefetchLibrariesNetwork(listOf(library))
+        repeat(50) { frame() }
+        assertEquals(0, whole.requests.get())
+
+        App.pending.confirm("item", state)
+        whole.release()
+        AppCache.prefetchLibrariesNetwork(listOf(library))
+        waitUntil("prefetched list, in memory and on disk") { cached()?.items == films && ListSnapshots.read(key)?.items == films }
     }
 
     @Test fun nothingIsAskedForBeforePendingProgressIsPushed() {
