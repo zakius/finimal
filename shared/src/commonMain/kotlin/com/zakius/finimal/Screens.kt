@@ -3,7 +3,9 @@ package com.zakius.finimal
 import finimal.core.catching
 import finimal.core.writeAtomically
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.json.DecodeSequenceMode
 import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.decodeToSequence
 import java.security.MessageDigest
 import java.io.File
 import androidx.compose.ui.semantics.contentDescription
@@ -123,6 +125,7 @@ import coil3.request.ImageRequest
 import coil3.size.Size
 import androidx.compose.runtime.State
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
@@ -173,6 +176,23 @@ object ListSnapshots {
             }
         }.getOrNull()
     }
+
+    /**
+     * The first [count] items of a saved list, at the cost of decoding only those. Null when it has fewer: the decoder then
+     * reads on past them and fails. The list is the only array at the top of the server's answer, so it starts at the
+     * first bracket.
+     */
+    fun readHead(key: List<Any?>, count: Int): List<BaseItemDto>? = catching {
+        file(key).inputStream().buffered().use { file ->
+            do {
+                file.mark(1)
+                val byte = file.read()
+                check(byte != -1) { "no list in the file" }
+            } while (byte != '['.code)
+            file.reset()
+            ApiSerializer.json.decodeToSequence(file, BaseItemDto.serializer(), DecodeSequenceMode.ARRAY_WRAPPED).take(count).toList()
+        }
+    }.getOrNull()
 
     fun readLibraries(key: List<Any?>): List<BaseItemDto>? = readFastLibraryEntries(key)?.map { e ->
         BaseItemDto(id = java.util.UUID.fromString(e.id), type = BaseItemKind.COLLECTION_FOLDER, name = e.name)
@@ -371,7 +391,8 @@ fun keepUnchanged(shown: List<BaseItemDto>?, fetched: List<BaseItemDto>): List<B
 
 /**
  * [fallback] works the list out from what is in memory, to show until the saved copy or the server's answer is there.
- * [firstPage] asks for the first [FIRST_PAGE] items, to show while a list with no copy here loads. They are never cached.
+ * [firstPage] asks for the first [FIRST_PAGE] items, to show while a list with no copy here loads. Of a list with a saved
+ * copy, the first items in that show while the rest is read. Neither is ever cached.
  * With it, the first load of the whole list also outlives this screen ([AppCache.fetchFirstList]).
  * [besidePush] asks for the same during a long push ([flushShowing]). Without it, the whole list is asked for then.
  */
@@ -425,7 +446,17 @@ private fun loadFresh(
                         if (derived != null) last = Pair(k, Result.success(derived))
                     }
                     if (cached == null && persist) {
-                        val saved = withContext(Dispatchers.IO) { ListSnapshots.read(cacheKey) }
+                        // Decoding a big list takes a slow device seconds, so its first items show meanwhile.
+                        val head = if (firstPage != null && onScreen() == null) {
+                            launch {
+                                val items = withContext(Dispatchers.IO) { ListSnapshots.readHead(cacheKey, FIRST_PAGE) }
+                                if (!items.isNullOrEmpty()) page = Pair(k, items)
+                            }
+                        } else {
+                            null
+                        }
+                        val saved = withContext(Dispatchers.IO) { AppCache.getOrReadList(cacheKey) }
+                        head?.cancel()
                         if (saved != null) {
                             cached = withContext(Dispatchers.Default) { AppCache.shareItems(cacheKey, onScreen(), saved.items) }
                             AppCache.putList(cacheKey, cached, fromNetwork = false, digest = saved.digest)
@@ -1148,6 +1179,8 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
         val statusesState = rememberDownloadStatusesState()
         val scope = rememberCoroutineScope()
         val gridState = rememberSaveable(items.keys, saver = LazyGridState.Saver) { LazyGridState() }
+        // A grid restored further down would jump back to the end of the first items, so it waits for the whole list.
+        val restoredBelow = remember(gridState) { Snapshot.withoutReadObservation { gridState.firstVisibleItemIndex > 0 } }
         // A flow, not Compose state: reading state here would recompose the whole grid on every hover or focus move.
         val hoveredItem = remember { MutableStateFlow<BaseItemDto?>(null) }
         LaunchedEffect(hoveredItem) {
@@ -1169,6 +1202,9 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
                 shownUnplayed -> "Nothing unplayed here"
                 else -> "This library is empty"
             })
+            else if (restoredBelow && shownLoad.partial && shownLoad.refreshError == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            }
             else {
                 val cellWidth = when {
                     App.tv -> 150.dp

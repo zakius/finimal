@@ -3,7 +3,10 @@
 package com.zakius.finimal.desktop
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -25,6 +28,7 @@ import com.zakius.finimal.App
 import com.zakius.finimal.AppCache
 import com.zakius.finimal.KeyValueStore
 import com.zakius.finimal.LibraryScreen
+import com.zakius.finimal.ListAnswer
 import com.zakius.finimal.ListSnapshots
 import com.zakius.finimal.LocalShown
 import com.zakius.finimal.Platform
@@ -476,5 +480,57 @@ class FirstPageTest {
             "Film 14999" in now
         }
         assertNull(AppCache.getList(AppCache.listKey(library, Sort.ADDED, false, "")))
+    }
+
+    /** Saves the library's list with its end cut off: only the first films can be read, as when the rest isn't read yet. */
+    private fun saveHalfAList() {
+        val result = BaseItemDtoQueryResult(items = films, totalRecordCount = films.size, startIndex = 0)
+        val body = ApiSerializer.json.encodeToString(BaseItemDtoQueryResult.serializer(), result).toByteArray()
+        val key = AppCache.listKey(library, Sort.NAME, false, "")
+        ListSnapshots.write(key, ListAnswer(films, digest = null, body.copyOf(body.size * 2 / 3)))
+    }
+
+    @Test fun theFirstSavedFilmsShowWhileTheRestIsRead() {
+        saveHalfAList()
+        open()
+        waitUntil("first saved films") { "Film 1000" in filmsShown() }
+        assertNull(cached(), "the first films are not the list")
+        waitUntil("request for the whole list") { whole.asked.count == 0L }
+        whole.release()
+        waitUntil("whole list") { cached() != null }
+        assertEquals(films, cached()!!.items)
+    }
+
+    @Test fun aGridLeftFurtherDownWaitsForTheWholeList() {
+        var visible by mutableStateOf(true)
+        whole.release()
+        ui {
+            scene.setContent {
+                val saved = rememberSaveableStateHolder()
+                Theme {
+                    if (visible) saved.SaveableStateProvider("films") { LibraryScreen(Modifier, Screen.Library(library, "Films"), {}, {}) }
+                }
+            }
+        }
+        waitUntil("whole list") { cached() != null }
+        repeat(30) { wheel(10f) }
+        repeat(100) { frame() } // The wheel's scroll glides on for a moment.
+        val before = filmsShown()
+        assertFalse("Film 1000" in before)
+
+        // As after a restart, with the list saved but not in memory. The server's answer is held back again.
+        ui { visible = false }
+        repeat(5) { frame() }
+        AppCache.clear()
+        saveHalfAList()
+        whole = Held(films)
+        ui { visible = true }
+        waitUntil("request for the whole list") { whole.asked.count == 0L }
+        repeat(30) { frame() }
+        assertEquals(emptyList(), filmsShown())
+        whole.release()
+        waitUntil("whole list") { filmsShown().isNotEmpty() }
+        repeat(30) { frame() }
+        assertEquals(before, filmsShown())
     }
 }
