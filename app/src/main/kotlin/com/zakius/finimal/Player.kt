@@ -111,6 +111,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.children
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -138,6 +139,7 @@ import androidx.media3.extractor.mkv.MatroskaExtractor
 import io.github.peerless2012.ass.media.AssHandler
 import io.github.peerless2012.ass.media.AssHandlerConfig
 import io.github.peerless2012.ass.media.kt.withAssSupport
+import io.github.peerless2012.ass.media.widget.AssSubtitleView
 import io.github.peerless2012.ass.media.parser.AssSubtitleParserFactory
 import io.github.peerless2012.ass.media.type.AssRenderType
 import kotlin.math.abs
@@ -831,6 +833,8 @@ private fun buildPlayer(context: Context, view: VideoView): ExoPlayer {
         .setMediaSourceFactory(sources)
         .setRenderersFactory(renderers.withAssSupport(ass))
         .build()
+    // The view outlives a player, and withAssSupport only adds: drop the overlay (and render thread) of the player before.
+    view.subtitleView.children.filterIsInstance<AssSubtitleView>().toList().forEach { view.subtitleView.removeView(it) }
     view.subtitleView.withAssSupport(ass)
     ass.init(player)
     player.addListener(shown)
