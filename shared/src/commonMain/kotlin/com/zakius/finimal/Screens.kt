@@ -57,6 +57,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -334,8 +335,14 @@ private fun rememberGridFill(grid: LazyGridState): State<Int> {
     return limit
 }
 
-/** A list, plus the refresh error when the list shown is an older copy because the refresh failed. */
-class Load(val result: Result<List<BaseItemDto>>?, val refreshError: Throwable?)
+/**
+ * A list, plus the refresh error when the list shown is an older copy because the refresh failed.
+ * [partial]: these are only its first items, and the rest is loading, or failed to with that error.
+ */
+class Load(val result: Result<List<BaseItemDto>>?, val refreshError: Throwable?, val partial: Boolean = false)
+
+/** How many films a library opened for the first time shows while the whole list loads. A 4K window at scale 1 fits more. */
+private const val FIRST_PAGE = 100
 
 /**
  * [fetched], with every item that equals the one [shown] replaced by that very object, or [shown] itself when nothing
@@ -353,18 +360,25 @@ fun keepUnchanged(shown: List<BaseItemDto>?, fetched: List<BaseItemDto>): List<B
     return if (same) shown else merged
 }
 
+/**
+ * [firstPage] asks for the first [FIRST_PAGE] items, to show while a list with no copy here loads. They are never cached.
+ * With it, the first load of the whole list also outlives this screen ([AppCache.fetchFirstList]).
+ */
 @Composable
 private fun loadFresh(
     vararg keys: Any?,
     refresh: Int,
     persist: Boolean = true,
     fallback: (() -> List<BaseItemDto>?)? = null,
+    firstPage: (suspend Server.() -> List<BaseItemDto>)? = null,
     block: suspend Server.(ApiClient) -> List<BaseItemDto>,
 ): Load {
     val k = keys.toList()
     val cacheKey = listOf(App.prefs.baseUrl, App.prefs.userId) + k
     var last by remember { mutableStateOf<Pair<List<Any?>, Result<List<BaseItemDto>>>?>(null) }
-    val syncResult = remember(cacheKey, last) {
+    // Apart from [last], so that nothing takes it for the list: whatever [last] or the cache has for [k] is shown instead.
+    var page by remember { mutableStateOf<Pair<List<Any?>, List<BaseItemDto>>?>(null) }
+    val syncResult = remember(cacheKey, last, page) {
         val current = last
         if (current != null && current.first == k) {
             current.second
@@ -372,12 +386,19 @@ private fun loadFresh(
             val cached = AppCache.getList(cacheKey)?.items
                 ?: ListSnapshots.takePrefetched(cacheKey)?.also { AppCache.putList(cacheKey, it, fromNetwork = false) }
                 ?: fallback?.invoke()
-            if (cached != null) Result.success(cached) else current?.second
+            val early = page
+            when {
+                cached != null -> Result.success(cached)
+                early != null && early.first == k -> Result.success(early.second)
+                else -> current?.second
+            }
         }
     }
     var refreshError by remember { mutableStateOf<Throwable?>(null) }
+    // Counts first lists that a play state changed under while they loaded: they show, and are asked for again.
+    var outdated by remember { mutableIntStateOf(0) }
     val shown = LocalShown.current
-    LaunchedEffect(k, refresh) {
+    LaunchedEffect(k, refresh, outdated) {
         snapshotFlow { shown.value }.collectLatest { visible ->
             if (visible) coroutineScope {
                 refreshError = null
@@ -406,38 +427,66 @@ private fun loadFresh(
                 }
                 val changesBefore = App.localChangesCount
                 val pushed = App.server.flush()
+                val first = firstPage != null && last?.first != k
+                val early = if (firstPage != null && first && (pushed == null || !unreachable(pushed))) {
+                    launch {
+                        val items = catching { firstPage(App.server) }.getOrNull()
+                        // Asked for again on every return and Retry: a film watched meanwhile shows its progress.
+                        if (!items.isNullOrEmpty()) page = Pair(k, keepUnchanged(page?.takeIf { it.first == k }?.second, items))
+                    }
+                } else {
+                    null
+                }
                 val shownItems = existingEntry?.items
                 var answer: ListAnswer? = null
+                var changesAtFetch = changesBefore
                 val result = if (pushed != null && unreachable(pushed)) {
                     Result.failure(pushed)
                 } else {
                     catching {
-                        val fetched = App.server.answer(existingEntry, block)
+                        // Not on a refresh, which asks for what is on the server now.
+                        val joined = if (refresh == 0) AppCache.joinPrefetch(cacheKey) else null
+                        val fetched = if (joined != null) {
+                            joined.getOrThrow()
+                        } else if (first) {
+                            val request = AppCache.fetchFirstList(cacheKey, changesBefore, block)
+                            changesAtFetch = request.localChangesAtStart
+                            request.answer.await()
+                        } else {
+                            App.server.answer(existingEntry, block)
+                        }
                         answer = fetched
+                        val onScreen = shownItems ?: page?.takeIf { it.first == k }?.second
                         if (fetched.items === shownItems) shownItems
-                        else withContext(Dispatchers.Default) { keepUnchanged(shownItems, fetched.items) }
+                        else withContext(Dispatchers.Default) { keepUnchanged(onScreen, fetched.items) }
                     }.onFailure { e ->
                         if (e is InvalidStatusException && e.status == 401) App.server.expire()
                     }
                 }
+                if (result.isSuccess) early?.cancel() else early?.join()
                 ensureActive()
                 val prev = last
                 when {
                     result.isSuccess -> {
                         val list = result.getOrThrow()
                         val fetched = answer!!
-                        AppCache.putList(cacheKey, list, fromNetwork = true, localChanges = changesBefore, digest = fetched.digest)
+                        AppCache.putList(cacheKey, list, fromNetwork = true, localChanges = changesAtFetch, digest = fetched.digest)
                         // Not in this effect's scope: leaving the screen would cancel the save, and the next answer may be the same.
-                        if (persist) App.platform.scope.launch(Dispatchers.IO) { ListSnapshots.write(cacheKey, fetched) }
+                        // A first list saves itself, and so does a prefetch.
+                        if (persist && !first) App.platform.scope.launch(Dispatchers.IO) { ListSnapshots.write(cacheKey, fetched) }
                         last = Pair(k, result)
+                        if (changesAtFetch != changesBefore) outdated++
                     }
                     prev != null && prev.first == k && prev.second.isSuccess -> refreshError = result.exceptionOrNull()
+                    page?.first == k -> refreshError = result.exceptionOrNull()
                     else -> last = Pair(k, result)
                 }
             }
         }
     }
-    return Load(syncResult, refreshError)
+    val early = page?.second
+    val partial = last?.first != k && early != null && early.size >= FIRST_PAGE && syncResult?.getOrNull() === early
+    return Load(syncResult, refreshError, partial)
 }
 
 /**
@@ -670,7 +719,8 @@ private fun Loaded(load: Load, onRetry: () -> Unit, onDownloads: () -> Unit, con
                         .padding(start = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("${loadError(e)}. Showing the last list.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    val showing = if (load.partial) "Showing only the first $FIRST_PAGE" else "Showing the last list"
+                    Text("${loadError(e)}. $showing.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = onRetry) { Text("Retry") }
                 }
             }
@@ -978,6 +1028,11 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
             } else {
                 null
             },
+            firstPage = if (query.isBlank()) {
+                { items(libraryId, sort, unplayed, query, limit = FIRST_PAGE) }
+            } else {
+                null
+            },
         ) { api -> items(libraryId, sort, unplayed, query, api) }
     }
     val previewing = libraryId != null && search.isNotBlank() && search != query
@@ -1101,8 +1156,11 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
                 }
                 val limit by rememberGridFill(gridState)
                 // Not while the grid fills: the next posters load themselves a frame later, and each would be fetched twice.
-                PrefetchImages(list, ahead = 18, width = App.platform.posterWidth) {
-                    if (limit < Int.MAX_VALUE) null else gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+                // Nor while the rest of the list loads, which on a slow link shares the connection with them.
+                if (!shownLoad.partial) {
+                    PrefetchImages(list, ahead = 18, width = App.platform.posterWidth) {
+                        if (limit < Int.MAX_VALUE) null else gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+                    }
                 }
                 LazyVerticalGrid(
                     GridCells.Adaptive(cellWidth),
@@ -1117,7 +1175,10 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
                             Poster(
                                 item,
                                 statusesState = null,
-                                onClick = { push(Screen.Series(item.id.toString(), item.name.orEmpty())) },
+                                onClick = {
+                                    hoveredItem.value = null // The screen it opens loads the series itself.
+                                    push(Screen.Series(item.id.toString(), item.name.orEmpty()))
+                                },
                                 onFocusOrHover = { hoveredItem.value = item },
                             )
                         } else {
@@ -1129,6 +1190,11 @@ fun LibraryScreen(modifier: Modifier, screen: Screen.Library, push: (Screen) -> 
                                 onChanged = { refresh++ },
                                 onFocusOrHover = { hoveredItem.value = item },
                             )
+                        }
+                    }
+                    if (shownLoad.partial && shownLoad.refreshError == null && limit >= list.size) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Box(Modifier.padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                         }
                     }
                 }

@@ -29,7 +29,8 @@ logs them and carries on. `doctor` fails its jar check on this build. `finimal-v
 
 native-image needs every reflection, JNI, proxy and resource use listed ahead of time. `config/` is what
 native-image-agent saw while the JVM app ran through the main paths. A path the agent never saw can fail at run time
-with a missing class or method. Re-trace after changes:
+with a missing class or method. `NativeImageConfigTest` fails when the app calls the Jellyfin SDK
+with a request or reply type the config lacks. Re-trace after changes:
 
 1. Put `tools/native-image/agent-java.sh` in place of the first line (the java path) of
    `desktop/build/verify-run-command.txt`, after `finimal-verify build`.

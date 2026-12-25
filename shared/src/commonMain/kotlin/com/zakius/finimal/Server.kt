@@ -232,7 +232,15 @@ class Server {
         io { api.userViewApi.getUserViews(userId).content.items }
             .filter { it.collectionType == CollectionType.MOVIES || it.collectionType == CollectionType.TVSHOWS }
 
-    suspend fun items(parentId: String?, sort: Sort, unplayedOnly: Boolean, search: String, api: ApiClient = this.api): List<BaseItemDto> =
+    /** In server order: only the first [limit], or all. A search without one stops at [LIBRARY_SEARCH_LIMIT] or [SEARCH_LIMIT]. */
+    suspend fun items(
+        parentId: String?,
+        sort: Sort,
+        unplayedOnly: Boolean,
+        search: String,
+        api: ApiClient = this.api,
+        limit: Int? = null,
+    ): List<BaseItemDto> =
         io { api.libraryApi.getItems(
             userId = userId,
             parentId = if (parentId != null) UUID.fromString(parentId) else null,
@@ -244,7 +252,7 @@ class Server {
             isPlayed = if (unplayedOnly) false else null,
             searchTerm = search.ifBlank { null },
             limit = when {
-                search.isBlank() -> null
+                limit != null || search.isBlank() -> limit
                 parentId != null -> LIBRARY_SEARCH_LIMIT
                 else -> SEARCH_LIMIT
             },

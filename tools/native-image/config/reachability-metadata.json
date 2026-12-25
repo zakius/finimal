@@ -2815,6 +2815,74 @@
       ]
     },
     {
+      "type": "org.jellyfin.sdk.model.api.PublicSystemInfo",
+      "fields": [
+        {
+          "name": "Companion"
+        }
+      ]
+    },
+    {
+      "type": "org.jellyfin.sdk.model.api.PublicSystemInfo$Companion",
+      "methods": [
+        {
+          "name": "serializer",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "org.jellyfin.sdk.model.api.UpdateUserItemDataDto",
+      "fields": [
+        {
+          "name": "Companion"
+        }
+      ]
+    },
+    {
+      "type": "org.jellyfin.sdk.model.api.UpdateUserItemDataDto$Companion",
+      "methods": [
+        {
+          "name": "serializer",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "org.jellyfin.sdk.model.api.UserDto",
+      "fields": [
+        {
+          "name": "Companion"
+        }
+      ]
+    },
+    {
+      "type": "org.jellyfin.sdk.model.api.UserDto$Companion",
+      "methods": [
+        {
+          "name": "serializer",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "org.jellyfin.sdk.model.api.UserItemDataDto",
+      "fields": [
+        {
+          "name": "Companion"
+        }
+      ]
+    },
+    {
+      "type": "org.jellyfin.sdk.model.api.UserItemDataDto$Companion",
+      "methods": [
+        {
+          "name": "serializer",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
       "type": "org.jetbrains.skia.AnimationFrameInfo",
       "jniAccessible": true,
       "methods": [
