@@ -210,10 +210,10 @@ object AppCache {
      * Returns [itemId] immediately from cache when fresh, joins an in-flight prefetch if one is running, or fetches
      * once from the server and caches the result.
      */
-    suspend fun fetchOrJoinItem(itemId: String, flushFirst: Boolean): BaseItemDto {
+    suspend fun fetchOrJoinItem(itemId: String, unsynced: Boolean): BaseItemDto {
         val gen = generation.get()
         val key = itemKey(itemId)
-        if (!flushFirst) {
+        if (!unsynced) {
             getFreshItem(itemId)?.let { return it }
             val existing = inFlightItems[key]
             if (existing != null && existing.isActive) {
@@ -221,12 +221,12 @@ object AppCache {
                     existing.await()
                 } catch (e: CancellationException) {
                     if (generation.get() != gen) throw e
-                    fetchOrJoinItem(itemId, flushFirst = false)
+                    fetchOrJoinItem(itemId, unsynced = false)
                 }
             }
             val created = App.platform.scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
                 val changes = App.localChangesCount
-                val loaded = App.server.item(itemId, flushFirst = false)
+                val loaded = App.server.item(itemId, unsynced = false)
                 if (generation.get() == gen) {
                     synchronized(lock) { items[key] = ItemEntry(loaded, System.currentTimeMillis(), changes) }
                 }
@@ -242,7 +242,7 @@ object AppCache {
             return active.await()
         }
         val changes = App.localChangesCount
-        val loaded = App.server.item(itemId, flushFirst = true)
+        val loaded = App.server.item(itemId, unsynced = true)
         if (generation.get() == gen) {
             synchronized(lock) { items[key] = ItemEntry(loaded, System.currentTimeMillis(), changes) }
         }
@@ -405,7 +405,7 @@ object AppCache {
         val (base, user) = accountPrefix()
         launchSpeculative(listOf("play", base, user, itemId)) {
             val segJob = launch { catching { fetchOrJoinSegments(itemId) } }
-            val loaded = catching { fetchOrJoinItem(itemId, flushFirst = false) }.getOrNull()
+            val loaded = catching { fetchOrJoinItem(itemId, unsynced = false) }.getOrNull()
             if (loaded != null && includeSubtitles && !App.platform.isMetered && generation.get() == gen) {
                 catching { App.platform.prefetchSubtitles(loaded) }
             }

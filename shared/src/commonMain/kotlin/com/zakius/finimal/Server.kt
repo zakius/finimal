@@ -192,22 +192,30 @@ class Server {
         App.expiredUserName = null
     }
 
-    /** Removes the current account; [keepAccount] only ends its session, keeping its name and PIN for the next login. */
-    fun logout(keepAccount: Boolean = false) {
+    /** Removes the current account. */
+    fun logout() {
+        synchronized(App) { prefs.logout() }
+        dropSession()
+    }
+
+    /** Not under the App lock: downloads take a lock of their own, and holding that one they ask for App's. */
+    private fun dropSession() {
         recorded.clear()
         AppCache.clear()
         ListSnapshots.clear()
-        synchronized(App) { if (keepAccount) prefs.endSession() else prefs.logout() }
         api.update(accessToken = null)
         App.downloads?.accountChanged()
     }
 
+    /** The server refused the token: ends the session, but keeps the account's name and PIN for the next login. */
     fun expire() {
-        val name = synchronized(App) {
-            prefs.accounts().firstOrNull { it.userId == prefs.userId }?.name
+        synchronized(App) {
+            if (!loggedIn) return // Another request was refused first. A second pass would clear the name the login shows.
+            val name = prefs.accounts().firstOrNull { it.userId == prefs.userId }?.name
+            App.expiredUserName = name?.ifBlank { null }
+            prefs.endSession()
         }
-        App.expiredUserName = name?.ifBlank { null }
-        logout(keepAccount = true)
+        dropSession()
         App.sessionExpired = true
     }
 
@@ -250,22 +258,13 @@ class Server {
         ).content.items }
 
     /**
-     * Full item (media sources included) with play state from [userData]. With [flushFirst] the play
-     * state is read after pushing pending states, while the item itself loads alongside the push.
+     * Full item (media sources included) with play state from [userData], or from [newestUserData] when the item has an
+     * [unsynced] state of its own.
      */
-    suspend fun item(id: String, flushFirst: Boolean = false): BaseItemDto = io {
+    suspend fun item(id: String, unsynced: Boolean = false): BaseItemDto = io {
         val uuid = UUID.fromString(id)
         val dto = async { api.libraryApi.getItem(uuid, userId).content }
-        val data = if (flushFirst) {
-            val failure = flush()
-            if (failure != null && unreachable(failure)) {
-                dto.cancel()
-                throw failure
-            }
-            userData(uuid)
-        } else {
-            async { userData(uuid) }.await()
-        }
+        val data = if (unsynced) newestUserData(uuid) else userData(uuid)
         val full = dto.await().copy(userData = data)
         // The server's state wins when it has caught up with ours or is newer. A state without a date wins too:
         // marking an item unplayed clears its date, and our own plays always carry one.
@@ -285,6 +284,31 @@ class Server {
      * finished episode.
      */
     private suspend fun userData(id: UUID) = userData(listOf(id))[id]
+
+    /**
+     * The newer of the item's pending state and the server's, so that playing it doesn't wait for everything else a
+     * flush has to push. The pending state still goes out with the flush, or is dropped here when the server's is newer.
+     *
+     * Under [itemLock], because until [report] returns, a change recorded meanwhile looks older than the report. The
+     * local state is returned with the item, because a flush may confirm it before the caller looks at what is pending.
+     */
+    private suspend fun newestUserData(uuid: UUID): UserItemDataDto? {
+        val id = uuid.toString()
+        return itemLock(id).withLock {
+            val owner = owner()
+            val local = withContext(App.disk) { owner?.pending?.get(id) }
+            if (owner == null || local == null) return@withLock userData(uuid)
+            val data = userData(owner.api, owner.userId, listOf(uuid))[uuid]
+            if (shouldPush(local, data.toPlayState())) {
+                val ms = local.lastPlayedMs
+                val date = if (ms == null) null else LocalDateTime.ofInstant(Instant.ofEpochMilli(ms), systemZone)
+                data?.copy(playbackPositionTicks = local.positionTicks, played = local.played, lastPlayedDate = date)
+            } else {
+                confirm(owner, id, local)
+                data
+            }
+        }
+    }
 
     /** Fetches in chunks because every ID goes in the query string, and servers and proxies cap its length at around 8 KB. */
     suspend fun userData(ids: List<UUID>): Map<UUID, UserItemDataDto?> = userData(api, userId, ids)
@@ -383,10 +407,15 @@ class Server {
     fun subtitleUrl(id: String, mediaSourceId: String, stream: MediaStream) =
         "${prefs.baseUrl}/Videos/$id/$mediaSourceId/Subtitles/${stream.index}/0/Stream.${subtitleExt(stream)}?ApiKey=${prefs.token}"
 
+    /**
+     * The server dates an unplayed item when its playback starts and keeps the old position. A local state still waiting
+     * for its push would look older than that and be dropped, so it is dated again.
+     */
     suspend fun reportStart(id: String, mediaSourceId: String, positionTicks: Long, transcoding: Boolean, playSession: String) = io {
+        val owner = owner() ?: return@io
         itemLock(id).withLock {
             catching {
-                api.sessionApi.reportPlaybackStart(
+                owner.api.sessionApi.reportPlaybackStart(
                     PlaybackStartInfo(
                         itemId = UUID.fromString(id), mediaSourceId = mediaSourceId, positionTicks = positionTicks,
                         canSeek = true, isPaused = false, isMuted = false,
@@ -394,7 +423,7 @@ class Server {
                         repeatMode = RepeatMode.REPEAT_NONE, playbackOrder = PlaybackOrder.DEFAULT, playSessionId = playSession,
                     )
                 )
-            }
+            }.onSuccess { dateAgain(owner, id, reported = null) }
         }
     }
 
@@ -423,14 +452,17 @@ class Server {
         itemLock(id).withLock {
             if (owner.pending.get(id) != state) return@withLock
             catching { send() }.onSuccess { confirm(owner, id, state) }
-            withContext(App.disk) {
-                val newer = owner.pending.get(id)
-                if (newer != null && newer != state) {
-                    // The arrival date is on the server's clock, which now() tracks only to within CLOCK_NOISE_MS.
-                    owner.pending.replace(id, newer, newer.copy(lastPlayedMs = now() + CLOCK_NOISE_MS))
-                    recordVersion.incrementAndGet()
-                }
-            }
+            dateAgain(owner, id, reported = state)
+        }
+    }
+
+    /** Dates the pending state of [id] after the report that just returned, unless it is the [reported] one. */
+    private suspend fun dateAgain(owner: Owner, id: String, reported: PlayState?) = withContext(App.disk) {
+        val newer = owner.pending.get(id)
+        if (newer != null && newer != reported) {
+            // The arrival date is on the server's clock, which now() tracks only to within CLOCK_NOISE_MS.
+            owner.pending.replace(id, newer, newer.copy(lastPlayedMs = now() + CLOCK_NOISE_MS))
+            recordVersion.incrementAndGet()
         }
     }
 

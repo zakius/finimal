@@ -196,8 +196,8 @@ fun PlayerScreen(itemId: String, onBack: () -> Unit, onPlay: (String) -> Unit) {
             return@LaunchedEffect
         }
         val pending = withContext(App.disk) { App.pending.get(itemId) != null }
-        if (!pending) App.platform.scope.launch { server.flush() }
-        catching { AppCache.fetchOrJoinItem(itemId, flushFirst = pending) }
+        App.platform.scope.launch { server.flush() }
+        catching { AppCache.fetchOrJoinItem(itemId, unsynced = pending) }
             .onSuccess { loaded ->
                 if (loaded.mediaSources.isNullOrEmpty()) error = java.io.FileNotFoundException("This item has no file on the server")
                 else item = loaded
