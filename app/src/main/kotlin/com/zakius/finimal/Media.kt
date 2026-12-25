@@ -246,6 +246,19 @@ object Media : Downloads {
         return (start + e.contiguous(start)) * durationMs / len
     }
 
+    /** Whether the file [key] can play from [position] (0 to 1) to its end without the network. */
+    fun bufferedToEnd(key: String, position: Double) = scratch.entry(key).reachesEnd(position, BUFFER_BEHIND_BYTES)
+
+    /**
+     * The entry [next] will play from after the file [currentKey]. Null when it is a download, which the queue fetches,
+     * or when the buffer limit has no room for both: leaving the current file would then evict what was fetched of [next].
+     */
+    fun entryForNext(next: BaseItemDto, currentKey: String): Scratch.Entry? {
+        if (storageMissing || download(next.id.toString()) != null) return null
+        val room = limit(bufferedBytes())
+        return if (lengthOf(currentKey) + MAX_OPENING_BYTES <= room) entry(next) else null
+    }
+
     private val recordsRoot get() = File(ctx.filesDir, "downloads")
     private val downloadsDir get() = File(recordsRoot, App.prefs.userId ?: "none").apply { mkdirs() }
     private fun metaFile(id: String) = File(downloadsDir, "$id.json")
@@ -675,16 +688,17 @@ object Media : Downloads {
 
     override fun freeBytes() = storageRoot().usableSpace
 
+    private fun limit(bufferedBytes: Long) =
+        bufferLimit(App.prefs.cacheLimitGb * 1_000_000_000L, bufferedBytes, freeBytes(), storageRoot().totalSpace)
+
     fun evict() {
         val ids = pinnedIds()
         val entries = scratch.keys().map { key ->
             val e = scratch.entry(key)
             CacheEntry(key, e.bytes(), e.touched(), isPinned(key, ids))
         }
-        val limitBytes = App.prefs.cacheLimitGb * 1_000_000_000L
         val bufferedBytes = entries.filter { !it.pinned }.sumOf { it.bytes }
-        val limit = bufferLimit(limitBytes, bufferedBytes, freeBytes(), storageRoot().totalSpace)
-        evictionOrder(entries, limit, playing).forEach { scratch.delete(it) }
+        evictionOrder(entries, limit(bufferedBytes), playing).forEach { scratch.delete(it) }
     }
 
     fun clearBuffer() {

@@ -89,6 +89,7 @@ import finimal.core.chapterAt
 import com.zakius.finimal.ChapterMarks
 import com.zakius.finimal.chapters
 import com.zakius.finimal.sideloadedSubs
+import com.zakius.finimal.fetchOpening
 import com.zakius.finimal.formatMs
 import com.zakius.finimal.languageLocale
 import com.zakius.finimal.loadError
@@ -119,7 +120,7 @@ private const val REPORT_INTERVAL_MS = 10_000L
 private const val RESUME_REWIND_MS = 5_000L
 private const val EARLY_END_MS = 10_000L
 private const val STALL_MS = 10_000L
-private const val BUFFER_MARGIN_BYTES = 32_000_000L
+internal const val BUFFER_MARGIN_BYTES = 32_000_000L
 
 private var sessionSpeed = 1.0
 private var sessionVolume = 100.0
@@ -257,16 +258,14 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
     val seriesKey = item.seriesId?.toString() ?: id
     val serverPlayed = item.userData?.played ?: false
     val next = remember(item.id, siblings) { nextEpisode(item, siblings) }
-    // mpv decodes everything, so the only reason to transcode is the "Direct play up to" setting, which saves bandwidth.
-    val videoStream = remember(source) { source.mediaStreams?.firstOrNull { it.type == org.jellyfin.sdk.model.api.MediaStreamType.VIDEO } }
-    val videoHeight = videoStream?.height ?: 0
-    val transcoding = prefs.maxHeight in 1 until videoHeight
+    val transcoding = transcodes(source)
     val playSession = remember { UUID.randomUUID().toString() }
     val scope = rememberCoroutineScope()
     var segments by remember { mutableStateOf(AppCache.getCachedSegments(id).orEmpty()) }
     var startTicks by remember { mutableLongStateOf(0L) }
     var startedAt by remember { mutableLongStateOf(0L) }
     var seeked by remember { mutableStateOf(false) }
+    var seeks by remember { mutableIntStateOf(0) }
     // What the last progress report sent. Leaving paused at that spot is an idle stop (Server.reportStop).
     var reportedTicks by remember { mutableLongStateOf(-1L) }
     var seekReport by remember { mutableStateOf<Job?>(null) }
@@ -296,6 +295,7 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
     }
     fun seekTo(ms: Long, exact: Boolean = true) {
         seeked = true
+        seeks++
         mpv.seek(ms / 1000.0, exact)
         // A held arrow key seeks many times a second. Only where it ends is worth a report, which costs a disk sync and a request.
         seekReport?.cancel()
@@ -354,6 +354,20 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
         val upcoming = next ?: return@LaunchedEffect
         delay(2_000)
         AppCache.prefetchPlayable(upcoming.id.toString(), includeSubtitles = false)
+    }
+
+    LaunchedEffect(next?.id) {
+        val upcoming = next ?: return@LaunchedEffect
+        if (transcoding) return@LaunchedEffect
+        // A seek starts this again, because it may need bytes that aren't on disk.
+        snapshotFlow { seeks }.collectLatest {
+            fetchOpening(
+                upcoming.id.toString(),
+                DesktopMedia.scratch,
+                buffered = { !mpv.buffering && mpv.duration > 0 && DesktopMedia.bufferedToEnd(item, mpv.position / mpv.duration) },
+                entryFor = { if (transcodes(it.mediaSources!!.first())) null else DesktopMedia.entryForNext(it, item) },
+            )
+        }
     }
 
     LaunchedEffect(mpv) {
@@ -551,6 +565,12 @@ private fun Playback(item: BaseItemDto, mpv: Mpv, siblings: List<BaseItemDto>, o
         },
         onTracksChosen = { audio, sub -> prefs.setTracks(seriesKey, audio, sub) },
     )
+}
+
+/** mpv decodes everything, so the only reason to transcode is the "Direct play up to" setting, which saves bandwidth. */
+private fun transcodes(source: MediaSourceInfo): Boolean {
+    val video = source.mediaStreams?.firstOrNull { it.type == org.jellyfin.sdk.model.api.MediaStreamType.VIDEO }
+    return App.prefs.maxHeight in 1 until (video?.height ?: 0)
 }
 
 /** mpv's id for the stream the server lists at [index]. mpv counts the file's tracks of each type from 1. Null for one in its own file. */
