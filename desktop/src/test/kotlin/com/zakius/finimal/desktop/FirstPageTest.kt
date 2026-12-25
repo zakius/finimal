@@ -320,6 +320,25 @@ class FirstPageTest {
         assertEquals(1, page.requests.get(), "the page is not asked for again after the push")
     }
 
+    @Test fun aListPrefetchedDuringALongPushIsNotTakenForTheOneAfterIt() {
+        App.pending.putAll(List(25) { UUID.randomUUID().toString() }.associateWith { PlayState(5, played = false, lastPlayedMs = 1) })
+        AppCache.prefetchLibrariesNetwork(listOf(library))
+        waitUntil("prefetch") { whole.asked.count == 0L }
+        val prefetch = whole
+        whole = Held(films)
+        open()
+        page.release()
+        waitUntil("first page") { "Film 1000" in filmsShown() }
+        playStates.release()
+        waitUntil("request after the push") { whole.asked.count == 0L }
+        prefetch.release()
+        repeat(30) { frame() }
+        whole.release()
+        waitUntil("list from after the push") { cached()?.localChangesAtFetch == App.localChangesCount }
+        assertEquals(1, prefetch.requests.get())
+        assertEquals(1, whole.requests.get())
+    }
+
     @Test fun nothingIsAskedForBeforePendingProgressIsPushed() {
         App.pending.put(UUID.randomUUID().toString(), PlayState(5, played = false, lastPlayedMs = 1))
         open()
@@ -391,5 +410,28 @@ class FirstPageTest {
         whole.release()
         waitUntil("whole list") { cached() != null }
         waitUntil("no reason") { texts().none { "Showing only" in it } }
+    }
+
+    private fun openDuringItsPrefetch() {
+        assertTrue(App.pending.all().isEmpty()) // Loads it, which opening Libraries has done in the app.
+        AppCache.prefetchLibrariesNetwork(listOf(library))
+        waitUntil("prefetch") { whole.requests.get() == 1 }
+        openWithPageShown()
+    }
+
+    @Test fun aLibraryOpenedDuringItsPrefetchDoesNotAskForTheListAgain() {
+        openDuringItsPrefetch()
+        whole.release()
+        repeat(60) { wheel(20f) }
+        waitUntil("end of the whole list") { "Film 1299" in filmsShown() }
+        assertEquals(1, whole.requests.get())
+    }
+
+    @Test fun aFailedPrefetchGivesItsReasonToTheScreenThatWaitsForIt() {
+        openDuringItsPrefetch()
+        repeat(20) { frame() }
+        whole.release(status = 500)
+        waitUntil("reason") { texts().any { "Showing only the first 100" in it } }
+        assertEquals(1, whole.requests.get())
     }
 }

@@ -240,7 +240,7 @@ class Server {
         io { api.userViewApi.getUserViews(userId).content.items }
             .filter { it.collectionType == CollectionType.MOVIES || it.collectionType == CollectionType.TVSHOWS }
 
-    /** Every match in server order, or only the first [limit]. */
+    /** In server order: only the first [limit], or all. A search without one stops at [LIBRARY_SEARCH_LIMIT] or [SEARCH_LIMIT]. */
     suspend fun items(
         parentId: String?,
         sort: Sort,
@@ -250,7 +250,6 @@ class Server {
         limit: Int? = null,
     ): List<BaseItemDto> =
         io { api.libraryApi.getItems(
-            limit = limit,
             userId = userId,
             parentId = if (parentId != null) UUID.fromString(parentId) else null,
             recursive = true,
@@ -260,6 +259,11 @@ class Server {
             sortOrder = listOf(sort.order, SortOrder.ASCENDING),
             isPlayed = if (unplayedOnly) false else null,
             searchTerm = search.ifBlank { null },
+            limit = when {
+                limit != null || search.isBlank() -> limit
+                parentId != null -> LIBRARY_SEARCH_LIMIT
+                else -> SEARCH_LIMIT
+            },
             enableUserData = true,
             enableTotalRecordCount = false,
             enableImageTypes = listOf(ImageType.PRIMARY),
@@ -767,6 +771,11 @@ class Server {
 
     private companion object {
         const val CLOCK_NOISE_MS = 2_000L
+        // Jellyfin sends only 100 search results when the request names no limit. A search runs at every pause in the
+        // typing, so it has one. In a library the cached matches show meanwhile. Over all libraries the user waits for
+        // the answer, and each 100 results take about 0.07 s at 2 Mbit/s.
+        const val LIBRARY_SEARCH_LIMIT = 1_000
+        const val SEARCH_LIMIT = 300
         val ID_SLOT = UUID(0x1111111111111111, 0x1111111111111111)
         const val TAG_SLOT = "TAGSLOT"
     }

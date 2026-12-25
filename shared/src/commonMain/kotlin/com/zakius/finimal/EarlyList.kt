@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.model.api.BaseItemDto
 
 /** A shorter queue is pushed in a few round trips. Fetching beside it would gain little and hold up the real list. */
@@ -20,7 +21,7 @@ private const val LONG_QUEUE = 20
  * server has it and [show] gets it, unless the push ends first. That list is older than the push, so it is for display
  * only: the caller fetches again afterwards, and never caches or saves this one (docs/design.md, Sync rule 6).
  */
-suspend fun CoroutineScope.flushShowing(fetch: suspend Server.() -> List<BaseItemDto>, show: (List<BaseItemDto>) -> Unit): Throwable? {
+suspend fun CoroutineScope.flushShowing(fetch: suspend Server.(ApiClient) -> List<BaseItemDto>, show: (List<BaseItemDto>) -> Unit): Throwable? {
     val server = App.server
     if (!server.hasPendingWork()) return null
     // Read before the fetch, so it holds every state the answer may lack. On App.disk, after the stop of a player just left.
@@ -29,7 +30,8 @@ suspend fun CoroutineScope.flushShowing(fetch: suspend Server.() -> List<BaseIte
     if (pending.size < LONG_QUEUE) return server.flush()
     val early = launch {
         // Errors are left to the push and the fetch after it, which meet the same ones.
-        val list = catching { server.fetch() }.getOrNull() ?: return@launch
+        // Through [Server.answer], which stops the download when the push ends first.
+        val list = catching { server.answer(null, fetch).items }.getOrNull() ?: return@launch
         // A playback start dates the item on the server, and then its pending state here again. The date read before would lose.
         val latest = pending + withContext(App.disk) { store.all() }
         show(withContext(Dispatchers.Default) { withStates(list, latest) })
