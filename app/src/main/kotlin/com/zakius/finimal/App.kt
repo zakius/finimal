@@ -73,6 +73,7 @@ class AndroidApp : Application(), Platform, SingletonImageLoader.Factory, Config
         if (startedUp) return
         startedUp = true
         thread(name = "after-first-frame") {
+            CrashReport.text = CrashLog.load(this)
             App.server
             SingletonImageLoader.get(this)
             Media.afterFirstFrame(this)
@@ -139,6 +140,7 @@ class AndroidApp : Application(), Platform, SingletonImageLoader.Factory, Config
     override fun scheduleHousekeeping() { Housekeeping.enqueue(this) }
     override fun askNotifications() { activity?.askNotifications() }
     override fun decoderSummary() = HardwareDecoders.summary()
+    @androidx.compose.runtime.Composable override fun LastCrash() = CrashReport.Button()
     override fun setAudioDelay(ms: Int) = AudioDelay.set(ms)
     override fun bufferBytes() = Media.bufferedBytes()
     override fun evictBuffer() = Media.evict()
