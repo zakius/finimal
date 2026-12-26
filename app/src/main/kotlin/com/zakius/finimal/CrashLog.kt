@@ -54,7 +54,7 @@ internal object CrashLog {
     fun load(context: Context): String? {
         val saved = catching { file(context).takeIf { it.exists() }?.readText() }.getOrNull()
         val previous = saved?.substringAfter('\n', "")?.ifBlank { null }
-        val time = if (previous == null) 0L else saved.substringBefore('\n').toLongOrNull() ?: 0
+        val time = saved?.substringBefore('\n', "")?.toLongOrNull() ?: 0L
         return catching { importExit(context, time) }.getOrNull() ?: previous
     }
 
