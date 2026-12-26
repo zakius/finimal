@@ -6,7 +6,14 @@ set -euo pipefail
 export HOME=$(mktemp -d) DISPLAY=:9
 timeout 120 finimal --check-player
 Xvfb :9 -screen 0 1280x800x24 -nolisten tcp &
-for _ in $(seq 50); do [ -e /tmp/.X11-unix/X9 ] && break; sleep 0.1; done
+xvfb=$!
+ready=0
+for _ in $(seq 150); do
+  if xwininfo -root >/dev/null 2>&1; then ready=1; break; fi
+  kill -0 "$xvfb" 2>/dev/null || { echo "smoke: Xvfb exited before accepting connections" >&2; exit 1; }
+  sleep 0.2
+done
+[ "$ready" = 1 ] || { echo "smoke: Xvfb did not answer on $DISPLAY within 30s" >&2; exit 1; }
 finimal > "$HOME/app.log" 2>&1 &
 pid=$!
 fail() { echo "smoke: $*"; cat "$HOME/app.log"; exit 1; }
