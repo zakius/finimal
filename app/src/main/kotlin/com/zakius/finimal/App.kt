@@ -73,13 +73,14 @@ class AndroidApp : Application(), Platform, SingletonImageLoader.Factory, Config
         if (startedUp) return
         startedUp = true
         thread(name = "after-first-frame") {
-            CrashReport.text = CrashLog.load(this)
             App.server
             SingletonImageLoader.get(this)
             Media.afterFirstFrame(this)
             warmDecoders()
             HardwareDecoders.summary()
             HardwareDecoders.h264Height
+            val report = CrashLog.load(this)
+            if (report != null) CrashReport.text = report
             // Android 15+ compiles assets/art-profile/baseline.prof at install time; older versions use ProfileInstaller.
             if (Build.VERSION.SDK_INT < 35) catching { ProfileInstaller.writeProfile(this) }
         }
