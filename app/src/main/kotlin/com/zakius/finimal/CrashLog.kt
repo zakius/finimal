@@ -34,9 +34,10 @@ internal object CrashLog {
         if (crashed) return null
         if (live) crashed = true
         // Stream URLs carry ApiKey, SDK headers carry Token. Never write the original text to disk.
+        // Keep r8-map-id-<hash> so release stack traces identify their mapping file.
         val credentials = Regex(
             """(?i)(?:api[_-]?key|token|authorization|password|passwd|cookie|\bpw\b)["'\s]*(?:[=:]|%3[ad]).*""" +
-                """|(?<=://)[^\s/]+@|[0-9a-f]{32,}"""
+                """|(?<=://)[^\s/]+@|(?<!r8-map-id-)(?<![0-9a-f])[0-9a-f]{32,}"""
         )
         val report = "${Date(time)}\n" + credentials.replace(details, "[redacted]").take(32 * 1024)
         catching {
@@ -61,11 +62,15 @@ internal object CrashLog {
 
     private fun importExit(context: Context, since: Long): String? {
         if (Build.VERSION.SDK_INT < 30) return null
-        val manager = context.getSystemService(ActivityManager::class.java)
+        val manager = context.getSystemService(ActivityManager::class.java) ?: return null
+        // Tag this process with its version so a later launch (possibly after an update) knows which version exited.
+        catching { manager.setProcessStateSummary(BuildConfig.VERSION_NAME.encodeToByteArray()) }
         val exit = manager.getHistoricalProcessExitReasons(context.packageName, 0, 0).firstOrNull {
             it.timestamp > since && (it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
                 it.reason == ApplicationExitInfo.REASON_ANR)
         } ?: return null
+        val version = exit.processStateSummary?.decodeToString()?.ifBlank { null }
+            ?.let { "finimal $it" } ?: "finimal (version unknown)"
         val details = if (exit.reason == ApplicationExitInfo.REASON_ANR) {
             val trace = catching {
                 exit.traceInputStream?.bufferedReader()?.useLines { lines ->
@@ -82,10 +87,10 @@ internal object CrashLog {
                     (main.ifEmpty { head }).joinToString("\n")
                 }
             }.getOrNull()
-            "App not responding (ANR)\n${exit.description.orEmpty()}\n${trace.orEmpty()}"
+            "$version\nApp not responding (ANR)\n${exit.description.orEmpty()}\n${trace.orEmpty()}"
         } else {
             // Native traces are binary tombstones, not stack trace text.
-            "Native crash (signal ${exit.status})\n${exit.description.orEmpty()}"
+            "$version\nNative crash (signal ${exit.status})\n${exit.description.orEmpty()}"
         }
         return save(context, exit.timestamp, details, live = false)
     }
