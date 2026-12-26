@@ -2322,6 +2322,7 @@ fun SettingsScreen(modifier: Modifier, pop: () -> Unit, onAccounts: () -> Unit, 
                 TextButton(onClick = onAccounts) { Text("Accounts and PIN") }
                 TextButton(onClick = { confirmLogout = true }) { Text("Log out") }
             }
+            if (android) App.platform.LastCrash()
             Text(
                 "finimal ${App.platform.versionName}",
                 Modifier.padding(16.dp),

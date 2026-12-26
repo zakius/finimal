@@ -46,6 +46,7 @@ interface Platform {
     fun askNotifications()
     /** "h264 1080p60, hevc 4K…" for Settings; null hides the line. */
     fun decoderSummary(): String?
+    @androidx.compose.runtime.Composable fun LastCrash() {}
     fun setAudioDelay(ms: Int)
     fun bufferBytes(): Long
     fun evictBuffer()

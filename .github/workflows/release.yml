@@ -121,6 +121,11 @@ jobs:
         with:
           name: apks
           path: dist/finimal-*.apk
+      # R8 obfuscates the Android classes; the release publishes the mapping so retrace can decode stack traces.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
 
   # The GraalVM native image (tools/native-image) that the .deb, .rpm and Flatpak install. It is tarred because artifact
   # upload drops the executable bit.
@@ -343,6 +348,10 @@ jobs:
           path: dist
       - uses: actions/download-artifact@v8
         with:
+          name: android-mapping
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
           name: flatpak
           path: dist
       - uses: actions/download-artifact@v8
@@ -358,13 +367,14 @@ jobs:
           name: windows-mapping
           path: dist
       - run: mv dist/finimal-x86_64.flatpak "dist/finimal-${GITHUB_REF_NAME#v}-x86_64.flatpak"
+      - run: gzip dist/mapping.txt && mv dist/mapping.txt.gz "dist/finimal-${GITHUB_REF_NAME#v}-android-mapping.txt.gz"
       - run: mv dist/proguard-mapping.txt "dist/finimal-${GITHUB_REF_NAME#v}-windows-mapping.txt"
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           git log -1 --format=%b --fixed-strings --grep "Release ${GITHUB_REF_NAME#v}" | grep -v '^Co-Authored-By' > "$RUNNER_TEMP/notes.md"
-          gh release create "$GITHUB_REF_NAME" dist/finimal-*.apk dist/finimal-*.flatpak dist/finimal_*.deb dist/finimal-*.rpm dist/finimal-*.msi dist/finimal-*-windows-x64*.zip dist/finimal-*-windows-mapping.txt --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
+          gh release create "$GITHUB_REF_NAME" dist/finimal-*.apk dist/finimal-*-android-mapping.txt.gz dist/finimal-*.flatpak dist/finimal_*.deb dist/finimal-*.rpm dist/finimal-*.msi dist/finimal-*-windows-x64*.zip dist/finimal-*-windows-mapping.txt --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
       - name: Update repo.zakius.xyz
         env:
           GH_TOKEN: ${{ secrets.REPO_DISPATCH_TOKEN }}
