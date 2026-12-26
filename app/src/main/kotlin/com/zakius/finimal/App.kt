@@ -38,6 +38,7 @@ import org.jellyfin.sdk.model.api.BaseItemDto
 class AndroidApp : Application(), Platform, SingletonImageLoader.Factory, Configuration.Provider {
     @android.annotation.SuppressLint("MissingSuperCall")
     override fun onCreate() {
+        CrashLog.install(this)
         // Stock Android's Application.onCreate is empty, but ASUS's applies its FlipFont theme and rebuilds the system
         // font map, which costs 31 ms of main thread on every cold start on a Zenfone 10. Overlap it on ASUS only.
         if (Build.MANUFACTURER.equals("asus", ignoreCase = true)) {
