@@ -30,8 +30,9 @@ internal object CrashLog {
 
     @Synchronized
     private fun save(context: Context, time: Long, details: String, live: Boolean): String? {
-        // A live exception always wins, even if the clock went back or we're still importing an ANR.
-        if (live) crashed = true else if (crashed) return null
+        // The first live exception always wins, even if the clock went back, another thread crashes or we're importing an ANR.
+        if (crashed) return null
+        if (live) crashed = true
         // Stream URLs carry ApiKey, SDK headers carry Token. Never write the original text to disk.
         val credentials = Regex(
             """(?i)(?:api[_-]?key|token|authorization|password|passwd|cookie|\bpw\b)["'\s]*(?:[=:]|%3[ad]).*""" +
@@ -67,7 +68,19 @@ internal object CrashLog {
         } ?: return null
         val details = if (exit.reason == ApplicationExitInfo.REASON_ANR) {
             val trace = catching {
-                exit.traceInputStream?.bufferedReader()?.useLines { it.take(300).joinToString("\n") }
+                exit.traceInputStream?.bufferedReader()?.useLines { lines ->
+                    // Start at the main thread so ART and CriticalEventLog headers cannot push it past the cap.
+                    val head = ArrayList<String>()
+                    val main = ArrayList<String>()
+                    for (line in lines) {
+                        if (main.isEmpty() && head.size < 300) head.add(line)
+                        if (main.isNotEmpty() || line.startsWith("\"main\" ")) {
+                            main.add(line)
+                            if (main.size == 300) break
+                        }
+                    }
+                    (main.ifEmpty { head }).joinToString("\n")
+                }
             }.getOrNull()
             "App not responding (ANR)\n${exit.description.orEmpty()}\n${trace.orEmpty()}"
         } else {
