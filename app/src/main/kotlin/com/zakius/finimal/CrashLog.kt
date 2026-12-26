@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
+import finimal.core.catching
 import java.io.File
 import java.util.Date
 
@@ -38,10 +39,10 @@ internal object CrashLog {
     }
 
     fun load(context: Context): String? {
-        val saved = runCatching { file(context).readText() }.getOrNull()
+        val saved = catching { file(context).readText() }.getOrNull()
         val time = saved?.substringBefore('\n')?.toLongOrNull() ?: 0
         if (Build.VERSION.SDK_INT >= 30) {
-            runCatching {
+            catching {
                 val manager = context.getSystemService(ActivityManager::class.java)
                 val exit = manager.getHistoricalProcessExitReasons(context.packageName, 0, 0).firstOrNull {
                     it.timestamp > time && (it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
@@ -49,7 +50,7 @@ internal object CrashLog {
                 }
                 if (exit != null) {
                     val details = if (exit.reason == ApplicationExitInfo.REASON_ANR) {
-                        val trace = runCatching {
+                        val trace = catching {
                             exit.traceInputStream?.bufferedReader()?.useLines { it.take(300).joinToString("\n") }
                         }.getOrNull()
                         "App not responding (ANR)\n${exit.description.orEmpty()}\n${trace.orEmpty()}"
