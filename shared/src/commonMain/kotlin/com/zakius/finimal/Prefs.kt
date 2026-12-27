@@ -118,6 +118,8 @@ class Prefs(private val p: KeyValueStore) {
     var subtitleScale by userInt("subtitleScale", 100)
     /** Applied only while a wireless output is connected; see [AudioDelay]. */
     var audioDelayMs by int("audioDelayMs", 0)
+    /** The user dismissed the desktop player's note about H.264 without a full decoder. */
+    var slowH264Known by bool("slowH264Known", false)
     var storageIndex by int("storageIndex", 0)
     /** 0 picks by device ([Platform.autoTv]), 1 forces touch, 2 forces TV. */
     var interfaceMode by int("interfaceMode", 0)

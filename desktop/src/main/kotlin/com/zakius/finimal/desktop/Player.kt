@@ -122,8 +122,13 @@ private const val EARLY_END_MS = 10_000L
 private const val STALL_MS = 10_000L
 internal const val BUFFER_MARGIN_BYTES = 32_000_000L
 
+private const val DECODER_NOTE_MS = 15_000L
+private const val CODECS_HELP = "https://github.com/zakius/finimal#stuttering-or-black-video-on-fedora"
+
 private var sessionSpeed = 1.0
 private var sessionVolume = 100.0
+/** The slow H.264 note shows once per run of the app, not on every episode. */
+private var slowH264Noted = false
 
 private fun icon(name: String, path: String) = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
     .addPath(addPathNodes(path), fill = SolidColor(Color.Black)).build()
@@ -701,6 +706,10 @@ private fun VideoSurface(
         else if (e.id != java.awt.event.KeyEvent.KEY_PRESSED) false
         else {
             interact()
+            if (e.isControlDown && e.keyCode == java.awt.event.KeyEvent.VK_J) {
+                mpv.toggleStats()
+                return@rememberUpdatedState true
+            }
             when (e.keyCode) {
                 java.awt.event.KeyEvent.VK_SPACE, java.awt.event.KeyEvent.VK_K, Key.MediaPlayPause.nativeKeyCode -> { togglePlay(); true }
                 java.awt.event.KeyEvent.VK_LEFT, java.awt.event.KeyEvent.VK_J -> { seekBy(-step); true }
@@ -857,12 +866,13 @@ private fun VideoSurface(
                     onInteraction = ::interact)
             }
 
+            val noteModifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 64.dp)
+                .background(Color(0x99000000), MaterialTheme.shapes.small)
+                .padding(start = 12.dp)
+            if (error == null && !ended && resumedAt == null) DecoderNote(mpv.decoderGap, noteModifier)
             if (resumedAt != null && error == null && !ended) {
-                val noteModifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 64.dp)
-                    .background(Color(0x99000000), MaterialTheme.shapes.small)
-                    .padding(start = 12.dp)
                 Row(noteModifier, verticalAlignment = Alignment.CenterVertically) {
                     Text("Resumed at ${formatMs(resumedAt)}", color = Color.White, style = MaterialTheme.typography.labelLarge)
                     TextButton(
@@ -874,6 +884,44 @@ private fun VideoSurface(
                 }
             }
         }
+    }
+}
+
+/** Only Linux uses the system's ffmpeg. The Windows builds of mpv have every decoder. */
+@Composable
+private fun DecoderNote(gap: DecoderGap?, modifier: Modifier) {
+    if (gap == null) return
+    var hidden by remember(gap) { mutableStateOf(gap == DecoderGap.SlowH264 && (slowH264Noted || App.prefs.slowH264Known)) }
+    if (hidden) return
+    if (gap == DecoderGap.SlowH264) {
+        LaunchedEffect(Unit) {
+            delay(DECODER_NOTE_MS)
+            slowH264Noted = true
+            hidden = true
+        }
+    }
+    val text = when (gap) {
+        DecoderGap.SlowH264 -> "Video may stutter because only a basic H.264 decoder is installed."
+        is DecoderGap.NoPicture -> "You hear sound but see no picture because your system has no ${gap.codec} decoder."
+    }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(text, color = Color.White, style = MaterialTheme.typography.labelLarge)
+        TextButton(onClick = { openInBrowser(CODECS_HELP) }) { Text("How to fix") }
+        if (gap == DecoderGap.SlowH264) {
+            TextButton(
+                onClick = {
+                    App.prefs.slowH264Known = true
+                    hidden = true
+                },
+            ) { Text("Don't show again") }
+        }
+    }
+}
+
+private fun openInBrowser(url: String) {
+    App.platform.scope.launch(Dispatchers.IO) {
+        catching { ProcessBuilder("xdg-open", url).start() }
+            .onFailure { e -> System.err.println("finimal: can't open $url: $e") }
     }
 }
 
@@ -957,6 +1005,13 @@ private fun Controls(
                             DropdownMenuItem({ Text("Subtitle size: $subtitleScale%") }, { sub = "size" })
                             DropdownMenuItem({ Text("Audio delay: $audioDelayMs ms") }, { sub = "delay" })
                             if (chapters.isNotEmpty()) DropdownMenuItem({ Text("Chapters") }, { sub = "chapters" })
+                            DropdownMenuItem(
+                                { Text("Playback info (Ctrl+J)") },
+                                {
+                                    mpv.toggleStats()
+                                    close()
+                                },
+                            )
                         }
                         "chapters" -> {
                             SubmenuBack("Chapters") { sub = null }

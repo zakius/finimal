@@ -74,6 +74,19 @@ The desktop app has the same screens and plays through mpv. [Releases](https://g
 
 All three contain the same program and need no Java. The .deb and .rpm use your distribution's libmpv, so its updates come with the system's. The Flatpak carries its own.
 
+#### Stuttering or black video on Fedora
+
+The .rpm uses Fedora's libmpv. Because of patents, Fedora ships only a basic H.264 decoder and no H.265 (HEVC) decoder. H.264 video may stutter at 1080p. With H.265, you hear sound but see a black screen.
+
+Install the full decoders from RPM Fusion, a third-party repository. You can keep Fedora's packages. If you don't use AMD graphics, leave out `mesa-va-drivers-freeworld`.
+
+```sh
+sudo dnf install https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm
+sudo dnf install libavcodec-freeworld mesa-va-drivers-freeworld
+```
+
+Restart finimal.
+
 ### Windows
 
 [Releases](https://github.com/zakius/finimal/releases) has `finimal-*-x64.msi`, an installer for your user that needs no administrator rights, and `finimal-*-windows-x64.zip`, the same app to unpack and run (`finimal.exe`). Both are 64-bit.
