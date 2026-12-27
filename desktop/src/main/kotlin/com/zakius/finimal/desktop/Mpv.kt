@@ -173,6 +173,8 @@ class Mpv(options: Map<String, String>) {
     /** Bumped when the track list changes, so menus re-read [tracks]. */
     var tracksChanged by mutableIntStateOf(0); private set
     var frame by mutableStateOf<ImageBitmap?>(null); private set
+    /** What the system's ffmpeg lacks for the playing video. Known from the first frame, or the first sound without a picture. */
+    var decoderGap by mutableStateOf<DecoderGap?>(null); private set
 
     private class Seek(val target: Double, val askedAt: Long)
 
@@ -265,6 +267,7 @@ class Mpv(options: Map<String, String>) {
                 }
                 // A load or a seek has its first frame. Until then time-pos reads the position asked for.
                 EVENT_PLAYBACK_RESTART -> if (playbackStart == null) {
+                    decoderGap = decoderGap(tracks())
                     val wanted = keyframeStart
                     val landed = get("time-pos")?.toDoubleOrNull()
                     if (wanted != null && landed != null && tooEarly(landed) && !startCorrected) {
@@ -500,7 +503,7 @@ class Mpv(options: Map<String, String>) {
 
     /** [fileIndex] is the stream's index in the file, which the server uses too. It is null for a subtitle added from a file. */
     class Track(val id: String, val type: String, val language: String?, val title: String?, val selected: Boolean, val channels: Int?,
-        val fileIndex: Int?)
+        val fileIndex: Int?, val codec: String?, val decoder: String?, val picture: Boolean)
 
     /** Reads the track list. It blocks on the core, so call it off the UI thread. */
     fun tracks(): List<Track> {
@@ -519,9 +522,15 @@ class Mpv(options: Map<String, String>) {
                 channels = text("demux-channel-count")?.toIntOrNull(),
                 // An added file reports index 0, its place in that file.
                 fileIndex = if (flag("external")) null else text("ff-index")?.toIntOrNull(),
+                codec = text("codec"),
+                decoder = text("decoder"),
+                picture = flag("image") || flag("albumart"),
             )
         }
     }
+
+    /** mpv's own page of decoder, dropped frames, timings and buffer, drawn into the frames. load-scripts doesn't turn it off. */
+    fun toggleStats() = command("script-binding", "stats/display-stats-toggle")
 
     /** Frees mpv off the calling thread, because shutting the core down waits for its threads. */
     fun close() {
@@ -577,6 +586,22 @@ class Mpv(options: Map<String, String>) {
             }
         }
     }
+}
+
+/** Distributions that avoid patented formats, such as Fedora, ship an ffmpeg without the H.264 and HEVC decoders. */
+sealed interface DecoderGap {
+    /** H.264 goes through OpenH264, which decodes on one CPU core and never on the GPU. */
+    data object SlowH264 : DecoderGap
+    /** mpv turns a video track off when nothing decodes it, and plays the sound alone. */
+    data class NoPicture(val codec: String) : DecoderGap
+}
+
+internal fun decoderGap(tracks: List<Mpv.Track>): DecoderGap? {
+    val videos = tracks.filter { it.type == "video" && !it.picture }
+    val playing = videos.firstOrNull { it.selected }
+    if (playing != null) return if (playing.decoder == "libopenh264") DecoderGap.SlowH264 else null
+    val codec = videos.firstOrNull()?.codec ?: return null
+    return DecoderGap.NoPicture(codec.uppercase())
 }
 
 private fun roundUp(n: Int, multiple: Int) = (n + multiple - 1) / multiple * multiple

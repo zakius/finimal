@@ -64,6 +64,38 @@ class MpvTest {
         assertEquals(IntSize(1280, 720), size(1280, 720, 854, 480, subtitles = true), "never above the canvas")
     }
 
+    @Test fun findsWhatTheSystemCannotDecode() {
+        fun video(codec: String, decoder: String?, selected: Boolean = true, picture: Boolean = false) =
+            Mpv.Track("1", "video", null, null, selected, null, 0, codec, decoder, picture)
+        val sound = Mpv.Track("1", "audio", null, null, true, 2, 1, "aac", "aac", false)
+        assertEquals(DecoderGap.SlowH264, decoderGap(listOf(video("h264", "libopenh264"), sound)))
+        assertEquals(DecoderGap.NoPicture("HEVC"), decoderGap(listOf(video("hevc", null, selected = false), sound)))
+        assertNull(decoderGap(listOf(video("h264", "h264"), sound)))
+        assertNull(decoderGap(listOf(video("av1", null), sound)), "an mpv too old to name its decoder")
+        assertNull(decoderGap(listOf(video("mjpeg", null, selected = false, picture = true), sound)), "cover art")
+    }
+
+    @Test fun statsPageShowsWhilePaused() {
+        val mpv = Mpv(mapOf("ao" to "null", "pause" to "yes"))
+        try {
+            mpv.resize(640, 360)
+            mpv.load("av://lavfi:color=black:duration=5:size=640x360:rate=25", 0.0)
+            waitFor(what = "the start") { mpv.playbackStart != null && mpv.frame?.width == 640 }
+            fun lit(): Boolean {
+                val pixels = IntArray(640 * 360)
+                mpv.frame!!.readPixels(pixels)
+                return pixels.any { it and 0xff > 128 }
+            }
+            assertTrue(!lit(), "the clip is black")
+            mpv.toggleStats()
+            waitFor(what = "the stats page") { lit() }
+            mpv.toggleStats()
+            waitFor(what = "the stats page to go") { !lit() }
+        } finally {
+            mpv.close()
+        }
+    }
+
     @Test fun closingUnderLoadIsSafe() {
         repeat(15) { round ->
             val mpv = Mpv(mapOf("ao" to "null"))
