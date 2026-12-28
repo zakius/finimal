@@ -382,6 +382,8 @@ private fun Playback(
 
     val sideload = transcoding || localPlaylist != null
     val sideloadStreams = remember(item, sideload) { sideloadedSubs(item, sideload).filter { subtitleMime(it) != null } }
+    val decoders = remember(player) { DecoderNames() }
+    val sourceInfo = remember(source, sideload) { if (sideload || download?.transcoded == true) null else SourceInfo(videoStream, source.bitrate) }
     // What the player has open: Media3 can't add a subtitle file to an item it has already loaded.
     var streamUrl by remember(player) { mutableStateOf<String?>(null) }
     var attached by remember(player) { mutableStateOf(emptySet<Int>()) }
@@ -628,6 +630,7 @@ private fun Playback(
         }
         player.addListener(listener)
         player.addAnalyticsListener(drops)
+        player.addAnalyticsListener(decoders)
         playerView.player = player
         AudioDelay.onWirelessChanged = { if (prefs.audioDelayMs != 0) player.seekTo(player.currentPosition) }
         onDispose {
@@ -750,6 +753,8 @@ private fun Playback(
             },
             unattachedSubs = if (streamUrl == null) emptyList() else sideloadStreams.filter { it.index !in attached },
             onUnattachedSub = { picked = it },
+            decoders = decoders,
+            sourceInfo = sourceInfo,
         )
     }
 
@@ -889,6 +894,8 @@ private fun VideoSurface(
     onTracksChosen: (audio: String?, sub: SubtitleChoice?) -> Unit,
     unattachedSubs: List<MediaStream>,
     onUnattachedSub: (MediaStream) -> Unit,
+    decoders: DecoderNames,
+    sourceInfo: SourceInfo?,
 ) {
     val prefs = App.prefs
     val activity = LocalActivity.current!!
@@ -902,6 +909,7 @@ private fun VideoSurface(
     // Gestures write this on every touch move, so only CenterOverlay may read it during composition.
     val overlayState = remember { mutableStateOf<String?>(null) }
     var crop by remember { mutableStateOf(false) }
+    var infoShown by remember { mutableStateOf(false) }
     var scrubTarget by remember { mutableStateOf<Long?>(null) }
     var lastInteraction by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val ranges = remember(segments) {
@@ -1173,6 +1181,11 @@ private fun VideoSurface(
         AndroidView({ playerView }, Modifier.fillMaxSize())
 
         MaterialTheme(colorScheme = PlayerDarkColors) {
+            // Under the controls and below their title row, so both stay usable.
+            if (infoShown) PlaybackInfo(player, decoders, transcoding, sourceInfo,
+                Modifier.align(Alignment.TopStart).then(if (fullscreen) Modifier.safeDrawingPadding() else Modifier)
+                    .padding(start = if (App.tv) 48.dp else 12.dp, top = if (App.tv) 80.dp else 52.dp))
+
             CenterOverlay(overlayState, Modifier.align(Alignment.Center))
 
             if (fastHold) Text("2× ▶▶", color = Color.White, style = MaterialTheme.typography.titleMedium,
@@ -1211,6 +1224,8 @@ private fun VideoSurface(
                     onInteraction = { lastInteraction = System.currentTimeMillis() },
                     subtitleView = playerView.subtitleView,
                     chapters = chapters,
+                    infoShown = infoShown,
+                    onToggleInfo = { infoShown = !infoShown },
                 )
             }
 
@@ -1260,6 +1275,8 @@ private fun Controls(
     onInteraction: () -> Unit,
     subtitleView: SubtitleView,
     chapters: List<Chapter>,
+    infoShown: Boolean,
+    onToggleInfo: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     var sub by remember { mutableStateOf<String?>(null) }
@@ -1322,6 +1339,10 @@ private fun Controls(
                                     onRotationLock()
                                     menu = false
                                 })
+                            }
+                            Choice("Playback info", infoShown) {
+                                onToggleInfo()
+                                menu = false
                             }
                         }
                         "chapters" -> {
