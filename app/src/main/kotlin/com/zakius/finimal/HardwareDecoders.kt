@@ -30,6 +30,8 @@ object HardwareDecoders : Decoders {
 
     private fun MediaCodecInfo.hardware() = isHardwareAccelerated
 
+    fun isHardware(decoderName: String) = all.any { it.name == decoderName }
+
     private fun capabilities(codec: String): List<MediaCodecInfo.CodecCapabilities> =
         capabilitiesCache.computeIfAbsent(codec) { key ->
             val mime = codecs[key]?.first ?: return@computeIfAbsent emptyList()

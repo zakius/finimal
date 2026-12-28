@@ -31,6 +31,7 @@ On Android:
 - When playback drops frames, a "Choppy? Transcode" button offers a transcode. After you press it, files of that codec at that size or larger start as a transcode, until Settings → "Forget". "Direct play codecs" can also limit direct play to H.264 for weak devices.
 - Downloads with a queue, pause and resume, SD card storage, and "keep next N episodes downloaded" per series. Downloads play offline.
 - The audio delay applies only to Bluetooth and other wireless outputs, to match headphones and speakers.
+- "Playback info" in the player menu shows whether the player uses the original file or a transcode, the codecs and decoders, dropped frames, bitrate and buffer.
 - Fullscreen gestures for brightness, volume, seek, double-tap skip, hold for 2× and pinch to crop. Each one can be turned off.
 - Android TV and TV boxes: the remote drives everything, and the player takes D-pad and media keys. Picked on its own on Android TV and on boxes without a touchscreen; Settings can override it.
 - No Google Play Services, so it runs on Huawei/EMUI devices.
